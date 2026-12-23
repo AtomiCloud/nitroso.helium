@@ -1,3 +1,10 @@
+## [1.21.2](https://github.com/AtomiCloud/nitroso.helium/compare/v1.21.1...v1.21.2) (2026-12-23)
+
+
+### 🚀 Performance Improvement 🚀
+
+* **pollee:** read each train time once, run on Bun 1.5, take turns ([bbeb9e9](https://github.com/AtomiCloud/nitroso.helium/commit/bbeb9e92789ea146c4698b364b7fae1348ac8448))
+
 ## [1.21.1](https://github.com/AtomiCloud/nitroso.helium/compare/v1.21.0...v1.21.1) (2026-11-06)
 
 
