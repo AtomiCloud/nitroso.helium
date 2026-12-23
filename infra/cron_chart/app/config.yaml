@@ -16,6 +16,9 @@ app:
     delay: 0.5
   watcher:
     delay: 1
+  poller:
+    # the overlapping poller sets of a date take turns, about half a beat apart, instead of drifting
+    takeTurns: false
 auth:
   descope:
     id: 'P2Ya46UVwFV8nTwNGZWpxRtyL7Jj'

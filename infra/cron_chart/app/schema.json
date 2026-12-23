@@ -12,6 +12,9 @@
         "platform": {
           "type": "string"
         },
+        "poller": {
+          "$ref": "#/definitions/PollerConfig"
+        },
         "populator": {
           "$ref": "#/definitions/PopulatorConfig"
         },
@@ -184,6 +187,14 @@
         },
         "url": {
           "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "PollerConfig": {
+      "properties": {
+        "takeTurns": {
+          "type": "boolean"
         }
       },
       "type": "object"
