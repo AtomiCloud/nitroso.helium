@@ -1,7 +1,15 @@
 import type { Logger } from 'pino';
 import type Redis from 'ioredis';
-import type { From, IScheduleSearcher } from '../domain/interface.ts';
+import type { From, IScheduleSearcher, TrainSchedule } from '../domain/interface.ts';
 import type { ZincDate } from '../util/zinc_date.ts';
+import { type Swapper, Turns } from './turns.ts';
+
+// departure_time -> available seats, what the reservers read
+const toTiming = (schedule: TrainSchedule[]): Record<string, number> => {
+  const timing: Record<string, number> = {};
+  for (const s of schedule) timing[s.departure_time] = s.available_seats;
+  return timing;
+};
 
 /**
  * Runs a single stream: repeatedly polls one searcher against a fixed
@@ -14,6 +22,8 @@ class Poller {
     private readonly logger: Logger,
     private readonly redis: Redis,
     private readonly zincDate: ZincDate,
+    /** Where the poller sets of the same date take turns (see Turns); left out = each at its own pace. */
+    private readonly marks?: Swapper,
   ) {}
 
   async Poll(
@@ -31,6 +41,9 @@ class Poller {
     const od = this.zincDate.to(d);
     const key = `ktmb:schedule:${from}:${od}`;
 
+    const turns =
+      this.marks && !dryRun ? new Turns(this.marks, `${key}:turn`, crypto.randomUUID(), delayMs) : undefined;
+
     let failureCount = 0;
     let polls = 0;
     let fails = 0;
@@ -38,11 +51,11 @@ class Poller {
     while (true) {
       const elapsed = Date.now() - startTime;
       if (elapsed >= durationMs) break;
+      let extra = 0;
 
       try {
         const sch = await searcher.Search(from, d);
-        const timing: Record<string, number> = {};
-        for (const s of sch) timing[s.departure_time] = s.available_seats;
+        const timing = toTiming(sch);
         polls++;
         failureCount = 0;
 
@@ -53,6 +66,14 @@ class Poller {
         } else {
           try {
             await this.redis.publish(key, JSON.stringify(timing));
+            // After the publish: seats first. Not awaited: the mark is set during the pause, and an answer
+            // that comes later than that is not used, so a slow Redis never slows the polling.
+            turns?.extraWait().then(
+              ms => {
+                extra = ms;
+              },
+              e => this.logger.debug({ err: e, label, key }, 'No turn mark'),
+            );
           } catch (e) {
             this.logger.warn({ err: e, label, key }, 'Failed to publish schedule to redis');
           }
@@ -69,6 +90,7 @@ class Poller {
       }
 
       await new Promise(resolve => setTimeout(resolve, delayMs));
+      if (extra > 0) await new Promise(resolve => setTimeout(resolve, extra));
     }
 
     this.logger.info({ label, polls, fails }, 'Poller complete');
@@ -76,4 +98,4 @@ class Poller {
   }
 }
 
-export { Poller };
+export { Poller, toTiming };

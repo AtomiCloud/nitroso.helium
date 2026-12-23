@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 import type { SearcherConfig } from '../config/searcher.config.ts';
 import type { From, TrainSchedule } from './interface.ts';
 import { randomIp } from '../util/random_ip.ts';
+import { utcClock } from '../util/utc_clock.ts';
 
 // Numeric station ids used by the mobile API (distinct from the web station names).
 const JB_STATION_ID = '37500';
@@ -211,8 +212,8 @@ class MobileSearchCore {
   #toSchedule(t: Trip): TrainSchedule {
     return {
       train_service: t.trainNo,
-      departure_time: moment.utc(t.departDateTime).format('HH:mm'),
-      arrival_time: moment.utc(t.arrivalDateTime).format('HH:mm'),
+      departure_time: utcClock(t.departDateTime),
+      arrival_time: utcClock(t.arrivalDateTime),
       available_seats: typeof t.seat === 'number' ? t.seat : Number.parseInt(t.seat, 10),
       min_fare: `${t.currency} ${t.price}`,
     };

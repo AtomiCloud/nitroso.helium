@@ -1,8 +1,9 @@
-import { IsString, MinLength, ValidateNested } from 'class-validator';
+import { IsOptional, IsString, MinLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { SearcherConfig } from './searcher.config';
 import { PopulatorConfig } from './populator.config';
 import { WatcherConfig } from './watcher.config';
+import { PollerConfig } from './poller.config';
 
 export class AppConfig {
   @IsString()
@@ -36,4 +37,9 @@ export class AppConfig {
   @ValidateNested()
   @Type(() => WatcherConfig)
   watcher!: WatcherConfig;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PollerConfig)
+  poller?: PollerConfig;
 }
