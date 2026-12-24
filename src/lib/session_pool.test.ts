@@ -121,6 +121,7 @@ const fakeRedis = () => {
   const redis = {
     publish: async () => 1,
     set: async (k: string, v: string, ...args: unknown[]) => {
+      await Bun.sleep(5); // a network round trip
       calls.push([k, v, ...args]);
       if (args.includes('NX') && keys.has(k)) return null;
       keys.set(k, { value: v, ex: Number(args[args.indexOf('EX') + 1]) });
@@ -171,7 +172,7 @@ const runStreams = async (
       );
     }),
   );
-  await tick();
+  // no wait here: the alarm and the marker must be out when the last stream returns, as cli.ts exits then
   return { results, lines: cap.lines, sets: fake.calls, keys: fake.keys };
 };
 const fail = () => {
@@ -258,6 +259,19 @@ describe('a dead session, seen through the real Poller with parallel streams', (
 });
 
 describe('SessionWatchdog on its own', () => {
+  test('a stream that finished healthy still counts: one that gives up right after cannot mark the account', async () => {
+    const cap = capture();
+    const { redis, calls } = fakeRedis();
+    const w = new SessionWatchdog(cap.logger, redis);
+    w.start(acct, 'a');
+    w.start(acct, 'b');
+    w.ok(acct, 'a');
+    w.end(acct, 'a'); // a finished with good polls
+    for (let i = 0; i < GIVE_UP_AFTER; i++) w.failed(acct, 'b', deadText);
+    await w.gaveUp(acct, 'b');
+    expect(calls).toEqual([]);
+  });
+
   test('a stream that ends its run without giving up clears the others that did', async () => {
     const cap = capture();
     const { redis, calls } = fakeRedis();
