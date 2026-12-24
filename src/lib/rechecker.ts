@@ -8,7 +8,10 @@ import type { Populator } from './populator.ts';
 import type { Api } from './zinc/Api.ts';
 import type { BookingCountRes, SchedulePrincipalReq } from './zinc/data-contracts.ts';
 
-const RECHECK_DATES = 30;
+const RECHECK_DATES = 0;
+// The job runs every 10 minutes and never twice at once: a recheck that takes
+// longer would cost the next look for newly opened dates.
+const RECHECK_BUDGET_MS = 2 * 60 * 1000;
 const SLOT_MS = 10 * 60 * 1000;
 const SINGAPORE_MS = 8 * 3_600_000;
 
@@ -19,6 +22,7 @@ const iso = (zincDate: string): string => zincDate.split('-').reverse().join('-'
 // with waiting bookings, from tomorrow in Singapore on. Not today: KTMB no
 // longer lists the trains that have left. At most `cap` dates; when there are
 // more, each 10-minute slot takes the next ones, so every date gets its turn.
+// The first date also moves on, so a run that ends early skips others each time.
 const recheckTargets = (
   counts: BookingCountRes[],
   open: Set<string>,
@@ -37,9 +41,12 @@ const recheckTargets = (
   const all = [...wanted]
     .map(([date, directions]) => ({ date, directions: [...directions].sort() }))
     .sort((a, b) => iso(a.date).localeCompare(iso(b.date)));
-  if (all.length <= cap) return all;
-  const start = (Math.floor(nowMs / SLOT_MS) * cap) % all.length;
-  return Array.from({ length: cap }, (_, i) => all[(start + i) % all.length]);
+  if (all.length === 0) return all;
+  const size = Math.min(cap, all.length);
+  const slot = Math.floor(nowMs / SLOT_MS);
+  const round = Math.floor(slot / Math.ceil(all.length / size));
+  const start = (slot * size + round) % all.length;
+  return Array.from({ length: size }, (_, i) => all[(start + i) % all.length]);
 };
 
 // Dates KTMB already opened are not walked again by the updater, so a train
@@ -55,6 +62,7 @@ class Rechecker {
     private readonly populator: Pick<Populator, 'RetrieveDirections'>,
     // dates per run; 0 turns the recheck off
     private readonly cap: number = RECHECK_DATES,
+    private readonly budgetMs: number = RECHECK_BUDGET_MS,
     private readonly now: () => number = Date.now,
   ) {}
 
@@ -73,6 +81,7 @@ class Rechecker {
 
     const readings = await this.populator.RetrieveDirections(
       targets.map(t => ({ date: this.zincDate.from(t.date), directions: t.directions }) satisfies RecheckTarget),
+      this.budgetMs,
     );
     if (readings.length === 0) return;
 
@@ -144,4 +153,4 @@ class Rechecker {
   }
 }
 
-export { Rechecker, recheckTargets, RECHECK_DATES, SLOT_MS };
+export { Rechecker, recheckTargets, SLOT_MS };
