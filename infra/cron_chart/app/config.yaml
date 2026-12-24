@@ -14,6 +14,8 @@ app:
     requestSignature: '4dcc60f2-91ba-478b-a849-834202a1a542'
   populator:
     delay: 0.5
+    # open dates with waiting bookings to read again per run (0 = off)
+    recheckDates: 30
   watcher:
     delay: 1
 auth:

@@ -1,4 +1,5 @@
 import type { Api } from './zinc/Api.ts';
+import type { From } from '../domain/interface.ts';
 import type { Utility } from '../utility.ts';
 import type { ZincDate } from '../util/zinc_date.ts';
 import type { Checker, CheckResult } from './checker.ts';
@@ -9,6 +10,8 @@ import type { TimingRes } from './zinc/data-contracts.ts';
 import type { RetrieveResult } from './interfaces.ts';
 import type { ProblemDetails } from '../errors/problem_details.ts';
 import type { ReleaseBoost } from './release_boost.ts';
+import type { Rechecker } from './rechecker.ts';
+import { nextExclusions } from './exclusions.ts';
 
 // Dates KTMB has newly opened: retrieved with trains, not open before.
 const newlyReleased = (retrieved: RetrieveResult[], open: Set<string>, toZinc: (d: Date) => string): string[] =>
@@ -26,6 +29,7 @@ class Updater {
     private readonly logger: Logger,
     private readonly populator: Populator,
     private readonly boost: ReleaseBoost,
+    private readonly rechecker: Pick<Rechecker, 'Recheck'>,
   ) {}
 
   getAll(): Result<[TimingRes, TimingRes, CheckResult, RetrieveResult[]], ProblemDetails> {
@@ -46,12 +50,16 @@ class Updater {
 
   async Update(): Promise<void> {
     const r = this.getAll();
+    let recheck: (() => Promise<void>) | undefined;
 
     const rr = r.andThen(async ([j2w, w2j, check, retrieved]): Promise<Result<string[], ProblemDetails>> => {
       this.logger.info({ retrieved: retrieved.length }, 'Retrieved schedules');
 
       const j = j2w.principal?.timings ?? [];
       const w = w2j.principal?.timings ?? [];
+
+      const walked = new Set(retrieved.map(r => this.zincDate.to(r.date)));
+      recheck = () => this.rechecker.Recheck(j, w, check.open, walked);
 
       // Nothing new on KTMB (the usual 10-minute run): nothing to store.
       if (retrieved.length === 0) return Ok([] as string[]);
@@ -60,14 +68,18 @@ class Updater {
         .toResult(
           () =>
             this.zinc.vScheduleBulkUpdate('1.0', {
-              schedules: retrieved.map(r => ({
-                date: this.zincDate.to(r.date),
-                record: {
-                  confirmed: true,
-                  jToWExcluded: j.filter(t => !r.jToW.includes(t)),
-                  wToJExcluded: w.filter(t => !r.wToJ.includes(t)),
-                },
-              })),
+              schedules: retrieved.map(r => {
+                const date = this.zincDate.to(r.date);
+                const stored = check.stored.get(date);
+                return {
+                  date,
+                  record: {
+                    confirmed: true,
+                    jToWExcluded: this.exclusions(date, 'JToW', j, r.jToW, stored && (stored.jToWExcluded ?? [])),
+                    wToJExcluded: this.exclusions(date, 'WToJ', w, r.wToJ, stored && (stored.wToJExcluded ?? [])),
+                  },
+                };
+              }),
             }),
           'Failed to update Zinc API on new schedules',
         )
@@ -87,6 +99,25 @@ class Updater {
     } catch (e) {
       this.logger.error({ error: e }, 'Failed to write release boost');
     }
+    // Last, so it can never hold up a new release.
+    try {
+      await recheck?.();
+    } catch (e) {
+      this.logger.error({ error: e }, 'Failed to recheck open dates');
+    }
+  }
+
+  // A date KTMB just opened is stored as read. The walk also re-reads the last
+  // open date: that row is only overwritten with an answer that makes sense.
+  private exclusions(date: string, direction: From, timetable: string[], running: string[], stored?: string[]) {
+    if (stored == null) return timetable.filter(t => !running.includes(t));
+    const change = nextExclusions(timetable, stored, running);
+    if (change.refused)
+      this.logger.warn(
+        { date, direction, refused: change.refused, missing: change.added },
+        'Walk: answer for an open date not believed; no train taken off',
+      );
+    return change.excluded;
   }
 }
 
