@@ -35,6 +35,14 @@ interface StreamSpec {
   delay: number;
   // KTMB `userData` token. Required for mobile streams, ignored for web.
   token?: string;
+  // A pool session sealed by tin (nonce:cipher), opened here with ATOMI_ENCRYPTOR__KEY, so the plain
+  // token never stands in a job's command line. Used instead of `token`.
+  sealed?: string;
+  // Pool account: tin's short id (a hash of the email) and a fingerprint of its session (tin sends it;
+  // else it is taken from `sealed`). Only names the account for the dead-session alarm; never the
+  // email, never the token. Works with a plain `token` too.
+  account?: string;
+  accountFp?: string;
   // Send a fresh random X-Real-IP per request to rotate the rate-limit bucket
   // (KTMB keys its limiter on that header). Default off.
   spoofIp?: boolean;

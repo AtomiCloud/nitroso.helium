@@ -12,6 +12,7 @@ import type { Reverter } from '../lib/reverter.ts';
 import type { Streamer, WatchEntry } from '../lib/streamer.ts';
 import type { Authenticator } from '../lib/authenticator.ts';
 import type { From, StreamSpec } from '../domain/interface.ts';
+import { openSessions } from '../lib/session_pool.ts';
 
 class Cli {
   constructor(
@@ -77,8 +78,14 @@ class Cli {
       this.err(`Setting #${idx}: proxy must be a URL string, true (pool), or false/omitted (direct)`);
     if (o.token != null && typeof o.token !== 'string') this.err(`Setting #${idx}: token must be a string`);
     if (o.spoofIp != null && typeof o.spoofIp !== 'boolean') this.err(`Setting #${idx}: spoofIp must be a boolean`);
-    if (mode === 'mobile' && (typeof o.token !== 'string' || o.token.length === 0))
-      this.err(`Setting #${idx}: mobile settings require a 'token' (userData)`);
+    if (o.sealed != null && typeof o.sealed !== 'string') this.err(`Setting #${idx}: sealed must be a string`);
+    if (o.account != null && typeof o.account !== 'string') this.err(`Setting #${idx}: account must be a string`);
+    if (o.accountFp != null && typeof o.accountFp !== 'string') this.err(`Setting #${idx}: accountFp must be a string`);
+    const hasToken = typeof o.token === 'string' && o.token.length > 0;
+    const hasSealed = typeof o.sealed === 'string' && o.sealed.length > 0;
+    if (hasToken && hasSealed) this.err(`Setting #${idx}: give either 'token' or 'sealed', not both`);
+    if (mode === 'mobile' && !hasToken && !hasSealed)
+      this.err(`Setting #${idx}: mobile settings require a 'token' (userData) or a 'sealed' session`);
 
     return {
       mode,
@@ -87,11 +94,15 @@ class Cli {
       proxy: o.proxy as string | boolean | undefined,
       token: o.token as string | undefined,
       spoofIp: o.spoofIp as boolean | undefined,
+      sealed: hasSealed ? (o.sealed as string) : undefined,
+      account: o.account as string | undefined,
+      accountFp: o.accountFp as string | undefined,
     };
   }
 
   async start(): Promise<void> {
-    this.logger.debug(this.cfg, 'Starting CLI');
+    // the app part only: the rest of the config holds passwords and keys
+    this.logger.debug(this.cfg.app, 'Starting CLI');
     const a = this.cfg.app;
     const tracer = trace.getTracer(`${a.platform}.${a.service}.${a.module}`);
     program.name('nitroso-helium').description('Nitroso Helium - Pollee Job').version('0.0.0');
@@ -189,7 +200,13 @@ class Cli {
             if (Number.isNaN(i)) this.err('Interval must be a number');
 
             const targets = this.parseTargets(data);
-            const specs = this.parseSettings(settings);
+            let specs: StreamSpec[];
+            try {
+              specs = openSessions(this.parseSettings(settings), this.cfg.encryptor?.key);
+            } catch (e) {
+              // the message never holds the key, the sealed text or the token
+              return this.err(`Settings (-s): ${e instanceof Error ? e.message : 'cannot open sealed session'}`);
+            }
             if (targets.length === 0) this.err('No targets provided (-d)');
             if (specs.length === 0) this.err('No settings provided (-s)');
 

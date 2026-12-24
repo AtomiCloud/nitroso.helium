@@ -11,7 +11,6 @@ import { MobileSearchCore } from './domain/mobile_search_core.ts';
 import { ZincDate } from './util/zinc_date.ts';
 import { Get } from './lib/get.ts';
 import { Watcher } from './lib/watcher.ts';
-import { Poller } from './lib/poller.ts';
 import { Streamer } from './lib/streamer.ts';
 import { Authenticator } from './lib/authenticator.ts';
 import { loadDescope, loadRedis, loadZinc } from './constructors.ts';
@@ -25,6 +24,7 @@ import { Populator } from './lib/populator.ts';
 import { Refunder } from './lib/refunder.ts';
 import { Reverter } from './lib/reverter.ts';
 import { ReleaseBoost } from './lib/release_boost.ts';
+import { buildPoller } from './lib/poller_factory.ts';
 
 // start up that cannot use DI
 const landscape = process.env.LANDSCAPE;
@@ -52,7 +52,7 @@ const utility = new Utility(detailFactory);
 
 const watcher = new Watcher(cfg.app.watcher, logger, caches.get('live')!, searchBuilder, zincDate);
 const live = caches.get('live')!;
-const poller = new Poller(logger, live, zincDate, cfg.app.poller?.takeTurns ? live : undefined);
+const poller = buildPoller(logger, live, zincDate, cfg.app.poller?.takeTurns ?? false);
 const streamer = new Streamer(logger, searchBuilder, poller, zincDate);
 const authenticator = new Authenticator(logger, mobileSearchCore);
 const getter = new Get(searchBuilder);
