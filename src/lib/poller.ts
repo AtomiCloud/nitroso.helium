@@ -2,6 +2,7 @@ import type { Logger } from 'pino';
 import type Redis from 'ioredis';
 import type { From, IScheduleSearcher } from '../domain/interface.ts';
 import type { ZincDate } from '../util/zinc_date.ts';
+import type { AccountRef, SessionWatchdog } from './session_pool.ts';
 
 /**
  * Runs a single stream: repeatedly polls one searcher against a fixed
@@ -14,6 +15,8 @@ class Poller {
     private readonly logger: Logger,
     private readonly redis: Redis,
     private readonly zincDate: ZincDate,
+    /** Notices a pool session KTMB no longer accepts (see SessionWatchdog); left out = no alarm. */
+    private readonly watchdog?: SessionWatchdog,
   ) {}
 
   async Poll(
@@ -27,6 +30,8 @@ class Poller {
     // When true, log the fetched schedule instead of publishing to redis.
     // Useful for local testing where `live` redis is unreachable.
     dryRun = false,
+    // The pool account this stream polls with, if any.
+    account?: AccountRef,
   ): Promise<{ polls: number; fails: number }> {
     const od = this.zincDate.to(d);
     const key = `ktmb:schedule:${from}:${od}`;
@@ -45,6 +50,7 @@ class Poller {
         for (const s of sch) timing[s.departure_time] = s.available_seats;
         polls++;
         failureCount = 0;
+        if (account && !dryRun) this.watchdog?.ok(account);
 
         // dry-run: surface the schedule (testing). Production: just publish —
         // per-poll logging is expensive at high poll rates.
@@ -62,6 +68,7 @@ class Poller {
         this.logger.error({ err: e, label, message }, 'Failed to poll schedule');
         failureCount++;
         fails++;
+        if (account && !dryRun) this.watchdog?.failed(account, message);
         if (failureCount > 10) {
           this.logger.error({ label }, 'Failed to poll schedule too many times, stopping poller');
           break;

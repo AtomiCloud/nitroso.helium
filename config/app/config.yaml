@@ -54,3 +54,7 @@ otel:
   trace:
     exporter:
       use: none
+# The key tin seals the KTMB pool sessions with (ATOMI_ENCRYPTOR__KEY, same value as tin's, set in the
+# secret, never here). Needed only when a job hands over a `sealed` session instead of a plain `token`.
+# encryptor:
+#   key: ''

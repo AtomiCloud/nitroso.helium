@@ -24,6 +24,7 @@ import { Updater } from './lib/updater.ts';
 import { Populator } from './lib/populator.ts';
 import { Refunder } from './lib/refunder.ts';
 import { Reverter } from './lib/reverter.ts';
+import { SessionWatchdog } from './lib/session_pool.ts';
 
 // start up that cannot use DI
 const landscape = process.env.LANDSCAPE;
@@ -50,7 +51,9 @@ const detailFactory = new DetailFactory(cfg.error, cfg.app);
 const utility = new Utility(detailFactory);
 
 const watcher = new Watcher(cfg.app.watcher, logger, caches.get('live')!, searchBuilder, zincDate);
-const poller = new Poller(logger, caches.get('live')!, zincDate);
+const live = caches.get('live')!;
+const watchdog = new SessionWatchdog(logger, live);
+const poller = new Poller(logger, live, zincDate, watchdog);
 const streamer = new Streamer(logger, searchBuilder, poller, zincDate);
 const authenticator = new Authenticator(logger, mobileSearchCore);
 const getter = new Get(searchBuilder);

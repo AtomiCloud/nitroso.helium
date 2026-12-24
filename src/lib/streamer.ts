@@ -3,6 +3,7 @@ import type { SearcherBuilder } from '../domain/searcher/builder.ts';
 import type { From, StreamSpec } from '../domain/interface.ts';
 import type { ZincDate } from '../util/zinc_date.ts';
 import type { Poller } from './poller.ts';
+import { accountOf } from './session_pool.ts';
 
 // One polling stream: a transport/mode config bound to a date + direction.
 interface WatchEntry {
@@ -61,6 +62,7 @@ class Streamer {
             durationMs,
             e.spec.delay,
             dryRun,
+            accountOf(e.spec),
           );
           return { ...base, polls, fails };
         } catch (err) {
