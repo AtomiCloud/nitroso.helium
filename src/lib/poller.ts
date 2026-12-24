@@ -106,7 +106,7 @@ class Poller {
     }
 
     if (watch) {
-      if (gaveUp) this.watchdog?.gaveUp(watch, label);
+      if (gaveUp) await this.watchdog?.gaveUp(watch, label);
       else this.watchdog?.end(watch, label);
     }
     this.logger.info({ label, polls, fails }, 'Poller complete');

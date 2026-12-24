@@ -108,7 +108,7 @@ class SessionWatchdog {
   }
 
   // The stream gave up (GIVE_UP_AFTER failures in a row). Dead only if all of the account's streams did, on auth answers.
-  gaveUp(a: AccountRef, label: string): void {
+  async gaveUp(a: AccountRef, label: string): Promise<void> {
     if ((this.#streak.get(label) ?? 0) < GIVE_UP_AFTER) return;
     const gone = this.#set(this.#gaveUp, a.id);
     gone.add(label);
@@ -116,12 +116,14 @@ class SessionWatchdog {
     if (running == null || [...running].some(l => !gone.has(l))) return;
     if (this.#reported.has(a.id)) return;
     this.#reported.add(a.id);
-    void this.#raise(a);
+    // awaited: the process exits when the last stream is done, and the marker and the log line must be out by then
+    await this.#raise(a);
   }
 
-  // The stream finished its run without giving up: the account was alive.
+  // The stream finished its run without giving up: the account was alive. It stays counted among the
+  // account's streams (and never among those that gave up), so a stream that gives up right after
+  // cannot make the account look dead.
   end(a: AccountRef, label: string): void {
-    this.#running.get(a.id)?.delete(label);
     this.#streak.delete(label);
     this.#gaveUp.delete(a.id);
   }

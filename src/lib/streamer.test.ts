@@ -31,6 +31,7 @@ describe('multi-watch with a sealed session, through Streamer and the poller ind
     const redis = {
       publish: async () => 1,
       set: async (k: string) => {
+        await Bun.sleep(5); // a network round trip
         sets.push(k);
         return 'OK';
       },
@@ -48,8 +49,8 @@ describe('multi-watch with a sealed session, through Streamer and the poller ind
     const specs = openSessions([{ mode: 'mobile', type: 'held', delay: 1, ...spec }], KEY);
     const entries = [0, 1, 2].map(i => ({ d: new Date(`2027-01-0${i + 1}`), from: 'JToW' as const, spec: specs[0] }));
     const streamer = new Streamer(logger, builder, buildPoller(logger, redis, new ZincDate(), false), new ZincDate());
+    // no wait after Run: cli.ts exits as soon as it returns, so the alarm and marker must be out
     await streamer.Run(entries, Date.now(), 150);
-    await Bun.sleep(10);
     return { lines, sets, used };
   };
   const dead = () => {
