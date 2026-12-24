@@ -12,14 +12,39 @@ import { Utility } from '../utility.ts';
 import { Checker } from './checker.ts';
 import { nextExclusions } from './exclusions.ts';
 import { Populator } from './populator.ts';
-import { Rechecker, SLOT_MS, recheckTargets } from './rechecker.ts';
+import { FAR_SLOTS, NEAR_SLOTS, Rechecker, SLOT_MS, recheckTargets } from './rechecker.ts';
 import type { ReleaseBoost } from './release_boost.ts';
 import { Updater } from './updater.ts';
 import type { Api } from './zinc/Api.ts';
-import type { BookingCountRes, SchedulePrincipalReq, SchedulePrincipalRes } from './zinc/data-contracts.ts';
+import type {
+  BookingCountRes,
+  SchedulePrincipalReq,
+  SchedulePrincipalRes,
+  TrainReadingReq,
+} from './zinc/data-contracts.ts';
 
 const T = ['05:00:00', '08:30:00', '12:00:00', '18:00:00', '21:30:00'];
-const NOW = Date.parse('2027-01-04T02:00:00Z'); // 10:00 in Singapore
+const DAY = 86_400_000;
+const MORNING = Date.parse('2027-01-04T02:00:00Z'); // 10:00 in Singapore
+const iso = (d: string) => d.split('-').reverse().join('-');
+// the first run from `from` on in which this date is due
+const dueFrom = (from: number, date: string): number => {
+  for (let i = 0; i < FAR_SLOTS; i++) {
+    const at = from + i * SLOT_MS;
+    if (
+      recheckTargets(
+        [{ date, direction: 'JToW', time: '08:30:00', ticketsNeeded: 1 } as BookingCountRes],
+        new Set([date]),
+        new Set(),
+        at,
+        1,
+      ).length
+    )
+      return at;
+  }
+  throw new Error(`${date} is never due`);
+};
+const NOW = dueFrom(MORNING, '20-01-2027');
 const without = (...gone: string[]) => T.filter(t => !gone.includes(t));
 
 describe('nextExclusions', () => {
@@ -92,7 +117,23 @@ const days = (n: number, from = '2027-01-10'): string[] =>
 const byDate = (a: { date: string }, b: { date: string }) => a.date.localeCompare(b.date);
 
 describe('recheckTargets', () => {
-  test('only open dates with waiting bookings, once each, with the directions wanted', () => {
+  // every date read in the 24 hours from `from`, with the runs it was read in
+  const aDay = (counts: BookingCountRes[], open: Set<string>, walked = new Set<string>(), from = MORNING, cap = 30) => {
+    const read = new Map<string, number[]>();
+    const directions = new Map<string, From[]>();
+    let most = 0;
+    for (let i = 0; i < 144; i++) {
+      const targets = recheckTargets(counts, open, walked, from + i * SLOT_MS, cap);
+      most = Math.max(most, targets.length);
+      for (const t of targets) {
+        read.set(t.date, [...(read.get(t.date) ?? []), i]);
+        directions.set(t.date, t.directions);
+      }
+    }
+    return { read, directions, most };
+  };
+
+  test('only open dates with waiting bookings, with the directions wanted', () => {
     const counts = [
       count('12-01-2027', 'WToJ'),
       count('10-01-2027'),
@@ -103,61 +144,68 @@ describe('recheckTargets', () => {
       count('13-01-2027'), // the walk has just read it
     ];
     const open = new Set(['10-01-2027', '11-01-2027', '12-01-2027', '13-01-2027', '14-01-2027']);
-    expect(recheckTargets(counts, open, new Set(['13-01-2027']), NOW, 30).sort(byDate)).toEqual([
-      { date: '10-01-2027', directions: ['JToW'] },
-      { date: '12-01-2027', directions: ['JToW', 'WToJ'] },
+    expect([...aDay(counts, open, new Set(['13-01-2027'])).directions].sort()).toEqual([
+      ['10-01-2027', ['JToW']],
+      ['12-01-2027', ['JToW', 'WToJ']],
     ]);
+  });
+
+  test('every 3 hours in the next 14 days, every 6 hours later', () => {
+    // 5 Jan is tomorrow; 18 Jan is 14 days away
+    const all = days(60, '2027-01-05');
+    const { read } = aDay(
+      all.map(d => count(d)),
+      new Set(all),
+      undefined,
+      Date.parse('2027-01-04T16:00:00Z') - DAY, // a whole Singapore day, so "14 days" does not move
+    );
+    for (const d of all) {
+      const near = Date.parse(iso(d)) <= Date.parse('2027-01-18');
+      const runs = read.get(d) ?? [];
+      expect([d, runs.length]).toEqual([d, near ? 8 : 4]);
+      for (let i = 1; i < runs.length; i++) expect(runs[i] - runs[i - 1]).toBe(near ? NEAR_SLOTS : FAR_SLOTS);
+    }
+  });
+
+  test('130 dates in a row, all waiting, are never more than 5 in one run', () => {
+    const all = days(130, '2027-01-05');
+    const { read, most } = aDay(
+      all.map(d => count(d)),
+      new Set(all),
+    );
+    expect(read.size).toBe(130);
+    expect(most).toBeLessThanOrEqual(5);
   });
 
   test('never today in Singapore, whose departed trains KTMB no longer lists', () => {
     const open = new Set(['04-01-2027', '05-01-2027', '06-01-2027']);
     const counts = [...open].map(d => count(d));
-    const dates = (now: string) =>
-      recheckTargets(counts, open, new Set(), Date.parse(now), 30)
-        .map(t => t.date.slice(0, 2))
-        .sort();
-    expect(dates('2027-01-04T15:59:00Z')).toEqual(['05', '06']);
-    // already the 5th in Singapore
-    expect(dates('2027-01-04T16:00:00Z')).toEqual(['06']);
+    const dates = (from: string) => {
+      const seen = new Set<string>();
+      const start = Date.parse(from);
+      for (let i = 0; i < NEAR_SLOTS; i++)
+        for (const t of recheckTargets(counts, open, new Set(), start + i * SLOT_MS, 30)) seen.add(t.date.slice(0, 2));
+      return [...seen].sort();
+    };
+    expect(dates('2027-01-04T13:00:00Z')).toEqual(['05', '06']); // the last 3 hours of the 4th
+    expect(dates('2027-01-04T16:00:00Z')).toEqual(['06']); // already the 5th
   });
 
-  test('at most the cap per run, and every date gets its turn', () => {
-    const all = days(70);
-    const run = (i: number) =>
-      recheckTargets(
+  test('when more are due than the cap, each one gets its turn', () => {
+    // six dates that are always due together
+    const all = Array.from({ length: 6 }, (_, i) => days(1 + i * FAR_SLOTS, '2027-02-01')[i * FAR_SLOTS]);
+    const seen = new Map<string, number>();
+    for (let day = 0; day < 6; day++)
+      for (const [d, runs] of aDay(
         all.map(d => count(d)),
         new Set(all),
-        new Set(),
-        NOW + i * SLOT_MS,
-        30,
-      ).map(t => t.date);
-    const runs = [run(0), run(1), run(2)];
-    for (const r of runs) {
-      expect(r.length).toBe(30);
-      expect(new Set(r).size).toBe(30);
-    }
-    expect(new Set(runs.flat()).size).toBe(70);
-  });
-
-  test.each([
-    [30, 5],
-    [7, 5],
-    [5, 5],
-    [3, 5],
-  ])('%i dates, %i per run: each one also gets to be first, for runs that end early', (n, cap) => {
-    const all = days(n);
-    const first = new Set<string>();
-    for (let i = 0; i < n * n; i++)
-      first.add(
-        recheckTargets(
-          all.map(d => count(d)),
-          new Set(all),
-          new Set(),
-          NOW + i * SLOT_MS,
-          cap,
-        )[0].date,
-      );
-    expect(first.size).toBe(n);
+        undefined,
+        MORNING + day * DAY,
+        4,
+      ).read)
+        seen.set(d, (seen.get(d) ?? 0) + runs.length);
+    expect([...seen.keys()].sort()).toEqual([...all].sort());
+    expect(Math.min(...seen.values())).toBeGreaterThanOrEqual(8);
   });
 });
 
@@ -170,11 +218,13 @@ const setup = (o: {
   ktmb: Answers;
   cap?: number;
   budgetMs?: number;
+  reportFails?: boolean;
 }) => {
   const zincDate = new ZincDate();
   const stored = new Map(o.stored.map(r => [r.date as string, r]));
   const writes: SchedulePrincipalReq[][] = [];
   const asked: string[] = [];
+  const reported: TrainReadingReq[] = [];
   const logs: Record<string, unknown>[] = [];
   const logger = pino({ level: 'debug' }, { write: (s: string) => void logs.push(JSON.parse(s)) });
   const key = (d: string) => Date.parse(d.split('-').reverse().join('-'));
@@ -185,6 +235,11 @@ const setup = (o: {
     vScheduleRangeDetail: (from: string, to: string) =>
       ok([...stored.values()].filter(r => key(r.date as string) >= key(from) && key(r.date as string) <= key(to))),
     vBookingCountsDetail: () => (o.counts instanceof Error ? Promise.reject(o.counts) : ok(o.counts ?? [])),
+    vScheduleReadingsUpdate: (_: string, req: { readings: TrainReadingReq[] }) => {
+      if (o.reportFails) return Promise.reject(new Error('zinc does not know this'));
+      reported.push(...req.readings);
+      return ok(undefined);
+    },
     vScheduleBulkUpdate: (_: string, req: { schedules: SchedulePrincipalReq[] }) => {
       writes.push(req.schedules);
       for (const s of req.schedules) stored.set(s.date as string, { date: s.date, ...s.record });
@@ -218,7 +273,18 @@ const setup = (o: {
   );
   const refusals = () => logs.filter(l => (l.level as number) === 40).map(l => l.msg as string);
   const summary = () => logs.find(l => l.msg === 'Rechecked open dates');
-  return { ktmb: o.ktmb, run: () => updater.Update(), writes, asked, stored, refusals, summary, logs };
+  return {
+    ktmb: o.ktmb,
+    run: () => updater.Update(),
+    reported,
+
+    writes,
+    asked,
+    stored,
+    refusals,
+    summary,
+    logs,
+  };
 };
 
 const row = (date: string, j: string[] = [], w: string[] = []): SchedulePrincipalRes => ({
@@ -314,14 +380,16 @@ describe('a run over open dates', () => {
   });
 
   const down = new Error('KTMB is down');
-  const five = ['20', '21', '22', '23', '24'].map(d => `${d}-01-2027`);
+  // dates that are due in the same run
+  const five = Array.from({ length: 5 }, (_, i) => days(1 + i * FAR_SLOTS, '2027-01-20')[i * FAR_SLOTS]);
+  const isFive = (a: string) => five.some(d => a.startsWith(d));
   const errors = (failing: string[]) =>
     setup({
-      stored: [...five.map(d => row(d)), row('10-02-2027')],
+      stored: [...five.map(d => row(d)), row('20-06-2027')],
       counts: five.map(d => count(d)),
       ktmb: {
         ...Object.fromEntries(five.map(d => [d, { JToW: failing.includes(d) ? down : without('05:00:00') }])),
-        '10-02-2027': full,
+        '20-06-2027': full,
       },
     });
 
@@ -335,14 +403,14 @@ describe('a run over open dates', () => {
   test('three failed dates in a row end the recheck', async () => {
     const s = errors(five);
     await s.run();
-    expect(s.asked.filter(a => a.includes('-01-2027')).length).toBe(3);
+    expect(s.asked.filter(isFive).length).toBe(3);
   });
 
   test('a request that never answers ends at the time limit; what was read before is stored', async () => {
     const s = setup({
-      stored: [...five.map(d => row(d)), row('10-02-2027')],
+      stored: [...five.map(d => row(d)), row('20-06-2027')],
       counts: five.map(d => count(d)),
-      ktmb: { ...Object.fromEntries(five.map(d => [d, { JToW: without('05:00:00') }])), '10-02-2027': full },
+      ktmb: { ...Object.fromEntries(five.map(d => [d, { JToW: without('05:00:00') }])), '20-06-2027': full },
       budgetMs: 150,
     });
     // which date is third depends on the clock, so make the third request hang
@@ -357,7 +425,40 @@ describe('a run over open dates', () => {
     await s.run();
     expect(performance.now() - began).toBeLessThan(2000);
     expect(five.filter(d => s.stored.get(d)?.jToWExcluded?.length === 1).length).toBe(2);
-    expect(s.asked.filter(a => a.includes('-01-2027')).length).toBe(3);
+    expect(s.asked.filter(isFive).length).toBe(3);
+  });
+
+  test('what KTMB listed goes to zinc as read, whatever is stored', async () => {
+    const s = setup({
+      stored: [row('20-01-2027'), row('10-02-2027')],
+      counts: [count('20-01-2027'), count('20-01-2027', 'WToJ')],
+      ktmb: { '20-01-2027': { JToW: ['21:30:00'], WToJ: [] }, '10-02-2027': full },
+    });
+    await s.run();
+    expect(s.writes.flat().map(w => w.date)).toEqual(['10-02-2027']);
+    expect(s.reported).toEqual([
+      { date: '20-01-2027', direction: 'JToW', times: ['21:30:00'] },
+      { date: '20-01-2027', direction: 'WToJ', times: [] },
+    ]);
+  });
+
+  test('a failed read is not reported; a zinc that refuses the report still gets the schedule', async () => {
+    const s = setup({
+      stored: [row('20-01-2027'), row('10-02-2027')],
+      counts: [count('20-01-2027'), count('20-01-2027', 'WToJ')],
+      ktmb: { '20-01-2027': { JToW: without('05:00:00'), WToJ: down }, '10-02-2027': full },
+    });
+    await s.run();
+    expect(s.reported.map(r => r.direction)).toEqual(['JToW']);
+
+    const old = setup({
+      stored: [row('20-01-2027'), row('10-02-2027')],
+      counts: [count('20-01-2027')],
+      ktmb: { '20-01-2027': { JToW: without('05:00:00') }, '10-02-2027': full },
+      reportFails: true,
+    });
+    await old.run();
+    expect(old.stored.get('20-01-2027')?.jToWExcluded).toEqual(['05:00:00']);
   });
 
   test('a run that found a newly opened date does not recheck', async () => {
@@ -408,6 +509,7 @@ describe('a run over open dates', () => {
     await s.run();
     expect(s.stored.get('20-01-2027')).toEqual(row('20-01-2027'));
     expect(s.asked.some(a => a.startsWith('20-01'))).toBe(false);
+    expect(s.reported).toEqual([]);
   });
 });
 

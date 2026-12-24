@@ -14,15 +14,22 @@ const RECHECK_DATES = 0;
 const RECHECK_BUDGET_MS = 2 * 60 * 1000;
 const SLOT_MS = 10 * 60 * 1000;
 const SINGAPORE_MS = 8 * 3_600_000;
+const DAY_MS = 24 * 3_600_000;
+// A date is read once in this many 10-minute slots: every 3 hours when it is at
+// most NEAR_DAYS away, every 6 hours later.
+const NEAR_DAYS = 14;
+const NEAR_SLOTS = 18;
+const FAR_SLOTS = 36;
 
 // dd-mm-yyyy -> yyyy-mm-dd, which sorts and compares as text
 const iso = (zincDate: string): string => zincDate.split('-').reverse().join('-');
 
 // The dates (with the directions wanted) to read again this run: open dates
 // with waiting bookings, from tomorrow in Singapore on. Not today: KTMB no
-// longer lists the trains that have left. At most `cap` dates; when there are
-// more, each 10-minute slot takes the next ones, so every date gets its turn.
-// The first date also moves on, so a run that ends early skips others each time.
+// longer lists the trains that have left. The date itself says in which slot it
+// is due, so nothing is remembered between runs and neighbouring dates never
+// come together. At most `cap` dates; when more are due, or a run ends early,
+// the first one moves on every time, so others are skipped then.
 const recheckTargets = (
   counts: BookingCountRes[],
   open: Set<string>,
@@ -38,15 +45,17 @@ const recheckTargets = (
     if (!open.has(c.date) || walked.has(c.date) || iso(c.date) <= today) continue;
     wanted.set(c.date, (wanted.get(c.date) ?? new Set<From>()).add(c.direction));
   }
-  const all = [...wanted]
+  const slot = Math.floor(nowMs / SLOT_MS);
+  const due = [...wanted]
+    .filter(([date]) => {
+      const day = Date.parse(iso(date)) / DAY_MS;
+      const every = day - Date.parse(today) / DAY_MS <= NEAR_DAYS ? NEAR_SLOTS : FAR_SLOTS;
+      return day % every === slot % every;
+    })
     .map(([date, directions]) => ({ date, directions: [...directions].sort() }))
     .sort((a, b) => iso(a.date).localeCompare(iso(b.date)));
-  if (all.length === 0) return all;
-  const size = Math.min(cap, all.length);
-  const slot = Math.floor(nowMs / SLOT_MS);
-  const round = Math.floor(slot / Math.ceil(all.length / size));
-  const start = (slot * size + round) % all.length;
-  return Array.from({ length: size }, (_, i) => all[(start + i) % all.length]);
+  const start = Math.floor(slot / NEAR_SLOTS);
+  return Array.from({ length: Math.min(cap, due.length) }, (_, i) => due[(start + i) % due.length]);
 };
 
 // Dates KTMB already opened are not walked again by the updater, so a train
@@ -84,6 +93,7 @@ class Rechecker {
       this.budgetMs,
     );
     if (readings.length === 0) return;
+    await this.report(readings);
 
     // Read what is stored AFTER the slow KTMB part, so a change made meanwhile
     // is compared against, not overwritten.
@@ -145,6 +155,18 @@ class Rechecker {
     this.logger.info({ ...summary, changed: updates.size }, 'Rechecked open dates');
   }
 
+  // What KTMB listed, as read: zinc keeps since when a train is missing and
+  // decides by itself what to believe. It works without the rest, and the rest
+  // without it.
+  private async report(readings: DirectionReading[]): Promise<void> {
+    const body = {
+      readings: readings.map(r => ({ date: this.zincDate.to(r.date), direction: r.direction, times: r.times })),
+    };
+    const what = 'Failed to report what KTMB listed';
+    const r = this.utility.toResult(() => this.zinc.vScheduleReadingsUpdate('1.0', body), what);
+    if (!(await r.isOk())) this.logger.error(await r.unwrapErr(), what);
+  }
+
   private async read<T>(f: Parameters<typeof this.utility.toResult<T>>[0], what: string): Promise<T | undefined> {
     const r = this.utility.toResult(f, what);
     if (await r.isOk()) return r.unwrap();
@@ -153,4 +175,4 @@ class Rechecker {
   }
 }
 
-export { Rechecker, recheckTargets, SLOT_MS };
+export { Rechecker, recheckTargets, SLOT_MS, NEAR_SLOTS, FAR_SLOTS };

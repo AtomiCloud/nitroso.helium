@@ -28,7 +28,8 @@ export class PopulatorConfig {
   @IsOptional()
   boostHours?: number;
 
-  // open dates with waiting bookings to read again per run (default 0 = off).
+  // open dates with waiting bookings to read again, at most this many per run
+  // (default 0 = off). Each is due every 3 h (next 14 days) or 6 h (later).
   // One lower-case word: the environment (ATOMI_APP__POPULATOR__RECHECK) can
   // only reach such keys.
   @IsInt()
