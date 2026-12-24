@@ -1,3 +1,10 @@
+## [1.22.0](https://github.com/AtomiCloud/nitroso.helium/compare/v1.21.2...v1.22.0) (2026-12-24)
+
+
+### ✨ Features ✨
+
+* **pollee:** sealed pool sessions and one alarm per dead session ([#38](https://github.com/AtomiCloud/nitroso.helium/issues/38)) ([bc27fe0](https://github.com/AtomiCloud/nitroso.helium/commit/bc27fe0c71fe58caace0a4226192498970dc9495))
+
 ## [1.21.2](https://github.com/AtomiCloud/nitroso.helium/compare/v1.21.1...v1.21.2) (2026-12-23)
 
 
