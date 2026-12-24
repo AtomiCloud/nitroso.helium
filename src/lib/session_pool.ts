@@ -52,16 +52,14 @@ const openSessions = (specs: StreamSpec[], key: string | undefined): StreamSpec[
 const accountOf = (spec: StreamSpec): AccountRef | undefined =>
   spec.account != null && spec.accountFp != null ? { id: spec.account, fp: spec.accountFp } : undefined;
 
-// What KTMB answers when a session is gone ("Please login to continue." and the like).
-const AUTH_FAILURE = [
-  /please\s+login/i,
-  /login\s+to\s+continue/i,
-  /session\s+(has\s+)?(expired|invalid|not\s+found)/i,
-  /unauthori[sz]ed/i,
-  /not\s+logged\s+in/i,
-];
+// What KTMB answers when a session is gone: "Please login to continue." (the text tin's own client
+// matches too). Only texts with a source: a guess here would raise false alarms.
+const AUTH_FAILURE = [/please\s+login/i, /login\s+to\s+continue/i];
 
 const isAuthFailure = (message: string): boolean => AUTH_FAILURE.some(r => r.test(message));
+
+// A stream gives up after this many failures in a row (the poller stops it).
+const GIVE_UP_AFTER = 11;
 
 // The one alarm line. Stable on purpose: alerts match on this text.
 const DEAD_SESSION_ALARM = 'KTMB pool session is dead, needs a new login';
@@ -73,34 +71,67 @@ const deadKey = (a: AccountRef): string => `ktmb:pool:dead:${a.id}:${a.fp}`;
  * all pods, with a Redis `SET NX EX` marker. The same marker is what tin reads to stop handing the
  * account to new jobs. It never logs in again: KTMB allows one session per account, and a wrong login
  * locks the account out.
+ *
+ * An account counts as dead only when EVERY stream of it in this pod has given up on "please login"
+ * answers alone (GIVE_UP_AFTER in a row, no other error and no good poll in between), and no stream
+ * of it has had a good poll since. A short hiccup that fails each of 15 parallel streams once never
+ * does: every stream recovers on its next poll.
  */
 class SessionWatchdog {
+  // per stream (by label): auth failures in a row
   #streak = new Map<string, number>();
+  // per account: the streams that are running, and those that gave up on auth failures
+  #running = new Map<string, Set<string>>();
+  #gaveUp = new Map<string, Set<string>>();
   #reported = new Set<string>();
 
   constructor(
     private readonly logger: Logger,
     private readonly redis: Pick<Redis, 'set'> | undefined,
-    // consecutive auth failures on an account (in this pod) before it counts as dead
-    private readonly threshold = 3,
     private readonly ttlSeconds = 3600,
   ) {}
 
-  ok(a: AccountRef): void {
-    if (this.#streak.size > 0) this.#streak.delete(a.id);
+  // A stream of the account starts polling.
+  start(a: AccountRef, label: string): void {
+    this.#set(this.#running, a.id).add(label);
+    this.#streak.set(label, 0);
   }
 
-  // Not awaited by the polling loop: a slow Redis never slows polling.
-  failed(a: AccountRef, message: string): void {
-    if (!isAuthFailure(message)) {
-      this.ok(a);
-      return;
-    }
-    const n = (this.#streak.get(a.id) ?? 0) + 1;
-    this.#streak.set(a.id, n);
-    if (n < this.threshold || this.#reported.has(a.id)) return;
+  // A good poll: the session is alive.
+  ok(a: AccountRef, label: string): void {
+    if ((this.#streak.get(label) ?? 0) > 0) this.#streak.set(label, 0);
+    if (this.#gaveUp.size > 0) this.#gaveUp.delete(a.id);
+  }
+
+  failed(_a: AccountRef, label: string, message: string): void {
+    this.#streak.set(label, isAuthFailure(message) ? (this.#streak.get(label) ?? 0) + 1 : 0);
+  }
+
+  // The stream gave up (GIVE_UP_AFTER failures in a row). Dead only if all of the account's streams did, on auth answers.
+  gaveUp(a: AccountRef, label: string): void {
+    if ((this.#streak.get(label) ?? 0) < GIVE_UP_AFTER) return;
+    const gone = this.#set(this.#gaveUp, a.id);
+    gone.add(label);
+    const running = this.#running.get(a.id);
+    if (running == null || [...running].some(l => !gone.has(l))) return;
+    if (this.#reported.has(a.id)) return;
     this.#reported.add(a.id);
     void this.#raise(a);
+  }
+
+  // The stream finished its run without giving up: the account was alive.
+  end(a: AccountRef, label: string): void {
+    this.#running.get(a.id)?.delete(label);
+    this.#streak.delete(label);
+    this.#gaveUp.delete(a.id);
+  }
+
+  #set(m: Map<string, Set<string>>, id: string): Set<string> {
+    const have = m.get(id);
+    if (have != null) return have;
+    const v = new Set<string>();
+    m.set(id, v);
+    return v;
   }
 
   async #raise(a: AccountRef): Promise<void> {
@@ -133,4 +164,5 @@ export {
   openSessions,
   unseal,
   DEAD_SESSION_ALARM,
+  GIVE_UP_AFTER,
 };

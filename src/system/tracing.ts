@@ -91,7 +91,10 @@ class OtelService {
           }),
         ],
       }),
-      autoDetectResources: true,
+      // The default detectors put the process command line (process.command_args) into the resource, and so
+      // into every trace and metric. A pollee's command line holds its job settings, so detect nothing:
+      // the service name above is all the resource needs.
+      autoDetectResources: false,
       contextManager: new AsyncLocalStorageContextManager(),
       instrumentations: [getNodeAutoInstrumentations()],
     });

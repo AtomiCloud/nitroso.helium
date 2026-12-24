@@ -2,7 +2,7 @@ import type { Logger } from 'pino';
 import type Redis from 'ioredis';
 import type { From, IScheduleSearcher } from '../domain/interface.ts';
 import type { ZincDate } from '../util/zinc_date.ts';
-import type { AccountRef, SessionWatchdog } from './session_pool.ts';
+import { type AccountRef, GIVE_UP_AFTER, type SessionWatchdog } from './session_pool.ts';
 
 /**
  * Runs a single stream: repeatedly polls one searcher against a fixed
@@ -36,6 +36,11 @@ class Poller {
     const od = this.zincDate.to(d);
     const key = `ktmb:schedule:${from}:${od}`;
 
+    // the pool account to watch for a dead session (none for a dry run or a stream with no pool account)
+    const watch = account != null && !dryRun ? account : undefined;
+    if (watch) this.watchdog?.start(watch, label);
+    let gaveUp = false;
+
     let failureCount = 0;
     let polls = 0;
     let fails = 0;
@@ -50,7 +55,7 @@ class Poller {
         for (const s of sch) timing[s.departure_time] = s.available_seats;
         polls++;
         failureCount = 0;
-        if (account && !dryRun) this.watchdog?.ok(account);
+        if (watch) this.watchdog?.ok(watch, label);
 
         // dry-run: surface the schedule (testing). Production: just publish —
         // per-poll logging is expensive at high poll rates.
@@ -68,9 +73,10 @@ class Poller {
         this.logger.error({ err: e, label, message }, 'Failed to poll schedule');
         failureCount++;
         fails++;
-        if (account && !dryRun) this.watchdog?.failed(account, message);
-        if (failureCount > 10) {
+        if (watch) this.watchdog?.failed(watch, label, message);
+        if (failureCount >= GIVE_UP_AFTER) {
           this.logger.error({ label }, 'Failed to poll schedule too many times, stopping poller');
+          gaveUp = true;
           break;
         }
       }
@@ -78,6 +84,10 @@ class Poller {
       await new Promise(resolve => setTimeout(resolve, delayMs));
     }
 
+    if (watch) {
+      if (gaveUp) this.watchdog?.gaveUp(watch, label);
+      else this.watchdog?.end(watch, label);
+    }
     this.logger.info({ label, polls, fails }, 'Poller complete');
     return { polls, fails };
   }

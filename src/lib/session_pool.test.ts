@@ -10,6 +10,7 @@ import {
   DEAD_SESSION_ALARM,
   SessionWatchdog,
   accountOf,
+  GIVE_UP_AFTER,
   deadKey,
   fingerprint,
   isAuthFailure,
@@ -102,41 +103,101 @@ describe('openSessions', () => {
 });
 
 describe('isAuthFailure', () => {
-  test('KTMB session answers count, other errors do not', () => {
+  test('only the KTMB session answer counts', () => {
     expect(isAuthFailure('KTMB mobile API error on https://x/Station: ["Please login to continue."]')).toBe(true);
-    expect(isAuthFailure('Unauthorized')).toBe(true);
     expect(isAuthFailure('KTMB mobile API error on https://x/Trip: ["Too many requests"]')).toBe(false);
+    expect(isAuthFailure('Unauthorized')).toBe(false);
     expect(isAuthFailure('fetch failed')).toBe(false);
   });
 });
 
-describe('SessionWatchdog', () => {
-  const acct: AccountRef = { id: 'a1b2c3d4e5f6', fp: '5ce79f86' };
-  const dead = 'KTMB mobile API error on https://x/Station: ["Please login to continue."]';
+const acct: AccountRef = { id: 'a1b2c3d4e5f6', fp: '5ce79f86' };
+const deadText = 'KTMB mobile API error on https://x/Station: ["Please login to continue."]';
 
-  // A fake Redis with real SET NX EX semantics (one key, no clock needed)
-  const fakeRedis = () => {
-    const keys = new Map<string, { value: string; ex: number }>();
-    const calls: unknown[][] = [];
-    const redis = {
-      set: async (k: string, v: string, ...args: unknown[]) => {
-        calls.push([k, v, ...args]);
-        if (args.includes('NX') && keys.has(k)) return null;
-        keys.set(k, { value: v, ex: Number(args[args.indexOf('EX') + 1]) });
-        return 'OK';
-      },
-    } as unknown as Redis;
-    return { redis, keys, calls };
-  };
-  const tick = () => Bun.sleep(5);
+// A fake Redis with real SET NX EX semantics (one key, no clock needed)
+const fakeRedis = () => {
+  const keys = new Map<string, { value: string; ex: number }>();
+  const calls: unknown[][] = [];
+  const redis = {
+    publish: async () => 1,
+    set: async (k: string, v: string, ...args: unknown[]) => {
+      calls.push([k, v, ...args]);
+      if (args.includes('NX') && keys.has(k)) return null;
+      keys.set(k, { value: v, ex: Number(args[args.indexOf('EX') + 1]) });
+      return 'OK';
+    },
+  } as unknown as Redis;
+  return { redis, keys, calls };
+};
+const tick = () => Bun.sleep(10);
+const alarmsIn = (lines: string[]) => lines.filter(l => l.includes(DEAD_SESSION_ALARM));
 
-  test('raises one alarm for the account and marks it dead for an hour', async () => {
-    const { logger, lines } = capture();
-    const { redis, keys } = fakeRedis();
-    const w = new SessionWatchdog(logger, redis);
-    for (let i = 0; i < 50; i++) w.failed(acct, dead);
-    await tick();
-    const alarms = lines.filter(l => l.includes(DEAD_SESSION_ALARM));
+// Runs `n` parallel streams of one account through the real Poller, like Streamer does.
+// `answer(stream, call)` throws a message to fail that poll, or returns to succeed.
+const runStreams = async (
+  n: number,
+  answer: (stream: number, call: number) => void,
+  opts: {
+    watchdog?: SessionWatchdog;
+    redis?: ReturnType<typeof fakeRedis>;
+    account?: AccountRef;
+    dryRun?: boolean;
+  } = {},
+) => {
+  const cap = capture();
+  const fake = opts.redis ?? fakeRedis();
+  const watchdog = opts.watchdog ?? new SessionWatchdog(cap.logger, fake.redis);
+  const poller = new Poller(cap.logger, fake.redis, new ZincDate(), watchdog);
+  const results = await Promise.all(
+    Array.from({ length: n }, (_, i) => {
+      let call = 0;
+      const searcher = {
+        Search: async () => {
+          answer(i, call++);
+          return [];
+        },
+      };
+      const account = 'account' in opts ? opts.account : acct;
+      return poller.Poll(
+        searcher,
+        `s#${i}`,
+        new Date('2027-01-01'),
+        'JToW',
+        Date.now(),
+        150,
+        1,
+        opts.dryRun ?? false,
+        account,
+      );
+    }),
+  );
+  await tick();
+  return { results, lines: cap.lines, sets: fake.calls, keys: fake.keys };
+};
+const fail = () => {
+  throw new Error(deadText);
+};
+
+describe('a dead session, seen through the real Poller with parallel streams', () => {
+  test('15 streams that each fail once on a healthy account: no alarm, no marker', async () => {
+    const r = await runStreams(15, (_s, call) => call === 0 && fail());
+    expect(r.results.every(x => x.fails === 1 && x.polls > 1)).toBe(true);
+    expect(r.sets).toEqual([]);
+    expect(alarmsIn(r.lines).length).toBe(0);
+  });
+
+  test('15 streams that each fail 10 times in a row, then recover: still no alarm', async () => {
+    const r = await runStreams(15, (_s, call) => call < 10 && fail());
+    expect(r.results.every(x => x.fails === 10 && x.polls > 1)).toBe(true);
+    expect(r.sets).toEqual([]);
+  });
+
+  test('every stream gives up on "please login": exactly one alarm, one marker for an hour', async () => {
+    const r = await runStreams(15, fail);
+    expect(r.results.every(x => x.fails === GIVE_UP_AFTER && x.polls === 0)).toBe(true);
+    expect(r.sets.length).toBe(1);
+    expect(r.keys.get(deadKey(acct))?.ex).toBe(3600);
+    const alarms = alarmsIn(r.lines);
     expect(alarms.length).toBe(1);
     expect(JSON.parse(alarms[0])).toMatchObject({
       level: 50,
@@ -144,111 +205,84 @@ describe('SessionWatchdog', () => {
       account: acct.id,
       fp: acct.fp,
     });
-    expect(keys.get(deadKey(acct))?.ex).toBe(3600);
   });
 
-  test('a second pod within the hour sees the marker and stays quiet', async () => {
-    const { logger, lines } = capture();
-    const { redis } = fakeRedis();
-    const pod1 = new SessionWatchdog(logger, redis);
-    const pod2 = new SessionWatchdog(logger, redis);
-    for (let i = 0; i < 5; i++) pod1.failed(acct, dead);
-    await tick();
-    for (let i = 0; i < 5; i++) pod2.failed(acct, dead);
-    await tick();
-    expect(lines.filter(l => l.includes(DEAD_SESSION_ALARM)).length).toBe(1);
+  test('one healthy stream among dead ones: the account is alive, no alarm', async () => {
+    const r = await runStreams(15, s => s === 7 || fail());
+    expect(r.sets).toEqual([]);
+    expect(alarmsIn(r.lines).length).toBe(0);
   });
 
-  test('a new session for the same account (new fingerprint) is a new alarm', async () => {
-    const { logger, lines } = capture();
-    const { redis } = fakeRedis();
-    for (const fp of ['11111111', '22222222']) {
-      const w = new SessionWatchdog(logger, redis);
-      for (let i = 0; i < 3; i++) w.failed({ ...acct, fp }, dead);
-      await tick();
-    }
-    expect(lines.filter(l => l.includes(DEAD_SESSION_ALARM)).length).toBe(2);
+  test('a stream that gave up on another error as well does not count the account dead', async () => {
+    const r = await runStreams(3, (_s, call) => {
+      if (call === 5) throw new Error('fetch failed');
+      fail();
+    });
+    expect(r.sets).toEqual([]);
   });
 
-  test('no alarm for other errors, for fewer than 3 in a row, or after a good poll', async () => {
-    const { logger, lines } = capture();
-    const { redis, calls } = fakeRedis();
-    const w = new SessionWatchdog(logger, redis);
-    for (let i = 0; i < 20; i++) w.failed(acct, 'fetch failed');
-    w.failed(acct, dead);
-    w.failed(acct, dead);
-    w.ok(acct);
-    w.failed(acct, dead);
-    w.failed(acct, dead);
-    await tick();
-    expect(calls.length).toBe(0);
-    expect(lines.filter(l => l.includes(DEAD_SESSION_ALARM)).length).toBe(0);
+  test('a stream with no pool account, or a dry run, never marks anything', async () => {
+    expect((await runStreams(3, fail, { account: undefined })).sets).toEqual([]);
+    expect((await runStreams(3, fail, { dryRun: true })).sets).toEqual([]);
+  });
+
+  test('a second pod within the hour sees the marker and stays quiet; a new session alarms again', async () => {
+    const fake = fakeRedis();
+    const one = await runStreams(2, fail, { redis: fake });
+    const two = await runStreams(2, fail, { redis: fake });
+    expect(alarmsIn(one.lines).length).toBe(1);
+    expect(alarmsIn(two.lines).length).toBe(0);
+    const three = await runStreams(2, fail, { redis: fake, account: { ...acct, fp: '22222222' } });
+    expect(alarmsIn(three.lines).length).toBe(1);
   });
 
   test('Redis down: still one alarm for this pod, polling is not touched', async () => {
-    const { logger, lines } = capture();
-    const redis = { set: async () => Promise.reject(new Error('down')) } as unknown as Redis;
-    const w = new SessionWatchdog(logger, redis);
-    for (let i = 0; i < 10; i++) w.failed(acct, dead);
-    await tick();
-    expect(lines.filter(l => l.includes(DEAD_SESSION_ALARM)).length).toBe(1);
+    const down = {
+      publish: async () => 1,
+      set: async () => Promise.reject(new Error('down')),
+    } as unknown as Redis;
+    const r = await runStreams(3, fail, { redis: { redis: down, keys: new Map(), calls: [] } });
+    expect(alarmsIn(r.lines).length).toBe(1);
   });
 
-  test('nothing the watchdog logs holds the token, the sealed text or the key', async () => {
-    const { logger, lines } = capture();
-    const { redis } = fakeRedis();
+  test('nothing logged holds the token, the sealed text or the key', async () => {
     const [spec] = openSessions(
       [{ mode: 'mobile', type: 'held', delay: 1, sealed: FROM_GO_32, account: acct.id }],
       KEY32,
     );
-    const w = new SessionWatchdog(logger, redis);
-    for (let i = 0; i < 5; i++) w.failed(accountOf(spec)!, dead);
-    await tick();
-    const all = lines.join('\n');
+    const r = await runStreams(3, fail, { account: accountOf(spec) });
+    const all = r.lines.join('\n');
     expect(all).toContain(DEAD_SESSION_ALARM);
     for (const secret of [TOKEN, KEY32, FROM_GO_32]) expect(all).not.toContain(secret);
   });
 });
 
-describe('Poller with a pool account', () => {
-  const run = async (searchError: string | undefined, account?: AccountRef, dryRun = false) => {
-    const { logger, lines } = capture();
-    const sets: string[] = [];
-    const redis = {
-      publish: async () => 1,
-      set: async (k: string) => {
-        sets.push(k);
-        return 'OK';
-      },
-    } as unknown as Redis;
-    const poller = new Poller(logger, redis, new ZincDate(), undefined, new SessionWatchdog(logger, redis));
-    const searcher = {
-      Search: async () => {
-        if (searchError) throw new Error(searchError);
-        return [];
-      },
-    };
-    const r = await poller.Poll(searcher, 'l', new Date('2027-01-01'), 'JToW', Date.now(), 200, 1, dryRun, account);
-    await Bun.sleep(5);
-    return { r, lines, sets };
-  };
-  const acct: AccountRef = { id: 'a1b2c3d4e5f6', fp: '5ce79f86' };
-
-  test('a dead session ends the stream after 11 failures and raises one alarm', async () => {
-    const { r, lines, sets } = await run('KTMB mobile API error: ["Please login to continue."]', acct);
-    expect(r.fails).toBe(11);
-    expect(sets).toEqual([deadKey(acct)]);
-    expect(lines.filter(l => l.includes(DEAD_SESSION_ALARM)).length).toBe(1);
+describe('SessionWatchdog on its own', () => {
+  test('a stream that ends its run without giving up clears the others that did', async () => {
+    const cap = capture();
+    const { redis, calls } = fakeRedis();
+    const w = new SessionWatchdog(cap.logger, redis);
+    w.start(acct, 'a');
+    w.start(acct, 'b');
+    for (let i = 0; i < GIVE_UP_AFTER; i++) w.failed(acct, 'a', deadText);
+    w.gaveUp(acct, 'a');
+    w.end(acct, 'b'); // b ended fine: the account is alive
+    await tick();
+    expect(calls).toEqual([]);
   });
 
-  test('a healthy session raises nothing', async () => {
-    const { sets, lines } = await run(undefined, acct);
-    expect(sets).toEqual([]);
-    expect(lines.some(l => l.includes(DEAD_SESSION_ALARM))).toBe(false);
-  });
-
-  test('a stream with no pool account, or a dry run, never marks anything', async () => {
-    expect((await run('Please login to continue.', undefined)).sets).toEqual([]);
-    expect((await run('Please login to continue.', acct, true)).sets).toEqual([]);
+  test('a good poll after others gave up clears them', async () => {
+    const cap = capture();
+    const { redis, calls } = fakeRedis();
+    const w = new SessionWatchdog(cap.logger, redis);
+    w.start(acct, 'a');
+    w.start(acct, 'b');
+    for (let i = 0; i < GIVE_UP_AFTER; i++) w.failed(acct, 'a', deadText);
+    w.gaveUp(acct, 'a');
+    w.ok(acct, 'b');
+    for (let i = 0; i < GIVE_UP_AFTER; i++) w.failed(acct, 'b', deadText);
+    w.gaveUp(acct, 'b');
+    await tick();
+    expect(calls).toEqual([]); // 'a' was cleared by b's good poll; b alone is not everyone
   });
 });
