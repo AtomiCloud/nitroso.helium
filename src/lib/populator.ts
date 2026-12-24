@@ -1,7 +1,7 @@
 import type { Logger } from 'pino';
 import type { SearcherBuilder } from '../domain/searcher/builder.ts';
 import { addDays, differenceInDays } from 'date-fns';
-import type { RetrieveResult } from './interfaces.ts';
+import type { DirectionReading, RecheckTarget, RetrieveResult } from './interfaces.ts';
 import type { PopulatorConfig } from '../config/populator.config.ts';
 import { __ } from '../utility.ts';
 
@@ -62,6 +62,27 @@ class Populator {
         break;
       }
       await __(this.config.delay);
+    }
+    return ret;
+  }
+
+  // Read single dates again. Unlike the walk, "no trains" is reported, not
+  // acted on: these dates are open, so the caller must decide what to believe.
+  // The first error ends it, keeping what was read (KTMB is likely down).
+  async RetrieveDirections(targets: RecheckTarget[]): Promise<DirectionReading[]> {
+    const ret: DirectionReading[] = [];
+    if (targets.length === 0) return ret;
+    try {
+      const searcher = await this.builder.BuildLoaded(undefined, true, false);
+      for (const { date, directions } of targets) {
+        for (const direction of directions) {
+          const trains = await searcher.Search(direction, date);
+          ret.push({ date, direction, times: trains.map(s => `${s.departure_time}:00`) });
+        }
+        await __(this.config.delay);
+      }
+    } catch (e) {
+      this.logger.error({ error: e, read: ret.length }, 'Failed to read open dates again');
     }
     return ret;
   }

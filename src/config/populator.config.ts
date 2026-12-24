@@ -1,4 +1,4 @@
-import { IsISO8601, IsNumber, IsOptional, IsPositive, Matches, ValidateNested } from 'class-validator';
+import { IsISO8601, IsInt, IsNumber, IsOptional, IsPositive, Matches, Min, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 
 // A KTMB release KTMB has announced ahead (e.g. "March 2027 opens 1 Dec 12pm").
@@ -27,6 +27,12 @@ export class PopulatorConfig {
   @IsPositive()
   @IsOptional()
   boostHours?: number;
+
+  // open dates with waiting bookings to read again per run (default 30, 0 = off)
+  @IsInt()
+  @Min(0)
+  @IsOptional()
+  recheckDates?: number;
 
   @ValidateNested({ each: true })
   @Type(() => ScheduledRelease)

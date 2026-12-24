@@ -14,6 +14,8 @@ interface CheckResult {
   to: Date;
   // zinc dates (dd-mm-yyyy) that already have at least one train
   open: Set<string>;
+  // the stored rows of those dates
+  stored: Map<string, SchedulePrincipalRes>;
 }
 
 // A stored schedule row "has trains" when it does not exclude every timing in
@@ -46,23 +48,25 @@ class Checker {
 
       return latest.andThen(async l => {
         const latestDate = this.zincDate.from(l.date!);
-        if (latestDate < today) return Ok({ from: today, to, open: new Set<string>() } satisfies CheckResult);
+        if (latestDate < today)
+          return Ok({ from: today, to, open: new Set<string>(), stored: new Map() } satisfies CheckResult);
 
         const range = this.utility.toResult(
           () => this.zinc.vScheduleRangeDetail(this.zincDate.to(today), l.date!, '1.0'),
           'Failed to get stored schedules',
         );
         return range.map(rows => {
-          const open = new Set(
-            rows.filter(r => r.date != null && hasTrains(r, jTimings, wTimings)).map(r => r.date as string),
+          const stored = new Map(
+            rows.filter(r => r.date != null && hasTrains(r, jTimings, wTimings)).map(r => [r.date as string, r]),
           );
+          const open = new Set(stored.keys());
           // Restart from the last date that has trains, so dates stored as
           // "no trains" (not yet released) are re-checked until they open.
           const lastOpen = [...open]
             .map(d => this.zincDate.from(d))
             .sort((a, b) => a.getTime() - b.getTime())
             .at(-1);
-          return { from: lastOpen ?? today, to, open } satisfies CheckResult;
+          return { from: lastOpen ?? today, to, open, stored } satisfies CheckResult;
         });
       });
     });
