@@ -65,7 +65,7 @@ const releaseBoost = new ReleaseBoost(
   cfg.app.populator.boostHours,
   cfg.app.populator.releases ?? [],
 );
-const rechecker = new Rechecker(zinc, utility, zincDate, logger, populator, cfg.app.populator.recheckDates);
+const rechecker = new Rechecker(zinc, utility, zincDate, logger, populator, cfg.app.populator.recheck);
 const updater = new Updater(zinc, utility, zincDate, checker, logger, populator, releaseBoost, rechecker);
 
 const refunder = new Refunder(logger, zinc, utility);

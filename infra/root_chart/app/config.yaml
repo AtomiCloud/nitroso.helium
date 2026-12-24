@@ -14,8 +14,9 @@ app:
     requestSignature: '4dcc60f2-91ba-478b-a849-834202a1a542'
   populator:
     delay: 0.5
-    # open dates with waiting bookings to read again per run (0 = off)
-    recheckDates: 30
+    # open dates with waiting bookings to read again per run (0 = off; start with 5)
+    # one lower-case word, so ATOMI_APP__POPULATOR__RECHECK can set it
+    recheck: 0
   watcher:
     delay: 1
 auth:

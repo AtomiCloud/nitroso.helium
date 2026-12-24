@@ -28,11 +28,13 @@ export class PopulatorConfig {
   @IsOptional()
   boostHours?: number;
 
-  // open dates with waiting bookings to read again per run (default 30, 0 = off)
+  // open dates with waiting bookings to read again per run (default 0 = off).
+  // One lower-case word: the environment (ATOMI_APP__POPULATOR__RECHECK) can
+  // only reach such keys.
   @IsInt()
   @Min(0)
   @IsOptional()
-  recheckDates?: number;
+  recheck?: number;
 
   @ValidateNested({ each: true })
   @Type(() => ScheduledRelease)

@@ -99,7 +99,9 @@ class Updater {
     } catch (e) {
       this.logger.error({ error: e }, 'Failed to write release boost');
     }
-    // Last, so it can never hold up a new release.
+    // Last, so it can never hold up a new release; and not at all in a run that
+    // found one: KTMB is busy then, and the next look should come on time.
+    if (released.length > 0) return;
     try {
       await recheck?.();
     } catch (e) {

@@ -1,14 +1,18 @@
+import 'reflect-metadata';
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
+import { rm } from 'node:fs/promises';
 import pino from 'pino';
 import type { From } from '../domain/interface.ts';
 import type { SearcherBuilder } from '../domain/searcher/builder.ts';
 import type { DetailFactory } from '../errors/error_utility.ts';
+import { RootConfig } from '../config/root.config.ts';
+import { ConfigLoader } from '../system/loader.ts';
 import { ZincDate } from '../util/zinc_date.ts';
 import { Utility } from '../utility.ts';
 import { Checker } from './checker.ts';
 import { nextExclusions } from './exclusions.ts';
 import { Populator } from './populator.ts';
-import { RECHECK_DATES, Rechecker, SLOT_MS, recheckTargets } from './rechecker.ts';
+import { Rechecker, SLOT_MS, recheckTargets } from './rechecker.ts';
 import type { ReleaseBoost } from './release_boost.ts';
 import { Updater } from './updater.ts';
 import type { Api } from './zinc/Api.ts';
@@ -50,6 +54,22 @@ describe('nextExclusions', () => {
     expect(c.refused).toBe('too-many');
     expect(c.excluded).toEqual([]);
   });
+  test('several runs of bad answers cannot take off more than four trains in all', () => {
+    const six = [...T, '23:00:00'];
+    const listed = (...gone: string[]) => six.filter(t => !gone.includes(t));
+    let stored: string[] = [];
+    for (let i = 1; i <= six.length; i++) stored = nextExclusions(six, stored, listed(...six.slice(0, i))).excluded;
+    expect(stored).toEqual(six.slice(0, 4));
+    // one more, and trains that came back
+    expect(nextExclusions(six, stored, listed(...six.slice(0, 5))).refused).toBe('too-many');
+    expect(nextExclusions(six, stored, listed(...six.slice(0, 1)))).toMatchObject({ excluded: six.slice(0, 1) });
+  });
+  test('a direction that already has more than four off is left as it is', () => {
+    const c = nextExclusions(T, T.slice(0, 5), []);
+    expect(c.excluded).toEqual(T);
+    const six = [...T, '23:00:00'];
+    expect(nextExclusions(six, T, ['23:00:00'])).toEqual({ excluded: T, added: [], removed: [] });
+  });
   test('an answer in another time format takes nothing off', () => {
     const c = nextExclusions(T, ['05:00:00'], ['5:00 AM', '8:30 AM']);
     expect(c.refused).toBe('too-many');
@@ -69,6 +89,8 @@ const days = (n: number, from = '2027-01-10'): string[] =>
     new Date(Date.parse(from) + i * 86_400_000).toISOString().slice(0, 10).split('-').reverse().join('-'),
   );
 
+const byDate = (a: { date: string }, b: { date: string }) => a.date.localeCompare(b.date);
+
 describe('recheckTargets', () => {
   test('only open dates with waiting bookings, once each, with the directions wanted', () => {
     const counts = [
@@ -81,7 +103,7 @@ describe('recheckTargets', () => {
       count('13-01-2027'), // the walk has just read it
     ];
     const open = new Set(['10-01-2027', '11-01-2027', '12-01-2027', '13-01-2027', '14-01-2027']);
-    expect(recheckTargets(counts, open, new Set(['13-01-2027']), NOW, 30)).toEqual([
+    expect(recheckTargets(counts, open, new Set(['13-01-2027']), NOW, 30).sort(byDate)).toEqual([
       { date: '10-01-2027', directions: ['JToW'] },
       { date: '12-01-2027', directions: ['JToW', 'WToJ'] },
     ]);
@@ -91,7 +113,9 @@ describe('recheckTargets', () => {
     const open = new Set(['04-01-2027', '05-01-2027', '06-01-2027']);
     const counts = [...open].map(d => count(d));
     const dates = (now: string) =>
-      recheckTargets(counts, open, new Set(), Date.parse(now), 30).map(t => t.date.slice(0, 2));
+      recheckTargets(counts, open, new Set(), Date.parse(now), 30)
+        .map(t => t.date.slice(0, 2))
+        .sort();
     expect(dates('2027-01-04T15:59:00Z')).toEqual(['05', '06']);
     // already the 5th in Singapore
     expect(dates('2027-01-04T16:00:00Z')).toEqual(['06']);
@@ -105,7 +129,7 @@ describe('recheckTargets', () => {
         new Set(all),
         new Set(),
         NOW + i * SLOT_MS,
-        RECHECK_DATES,
+        30,
       ).map(t => t.date);
     const runs = [run(0), run(1), run(2)];
     for (const r of runs) {
@@ -114,16 +138,38 @@ describe('recheckTargets', () => {
     }
     expect(new Set(runs.flat()).size).toBe(70);
   });
+
+  test.each([
+    [30, 5],
+    [7, 5],
+    [5, 5],
+    [3, 5],
+  ])('%i dates, %i per run: each one also gets to be first, for runs that end early', (n, cap) => {
+    const all = days(n);
+    const first = new Set<string>();
+    for (let i = 0; i < n * n; i++)
+      first.add(
+        recheckTargets(
+          all.map(d => count(d)),
+          new Set(all),
+          new Set(),
+          NOW + i * SLOT_MS,
+          cap,
+        )[0].date,
+      );
+    expect(first.size).toBe(n);
+  });
 });
 
 // The real updater, checker, populator and rechecker over a fake KTMB and a fake zinc.
-type Answers = Record<string, Partial<Record<From, string[] | Error>>>;
+type Answers = Record<string, Partial<Record<From, string[] | Error | 'never'>>>;
 
 const setup = (o: {
   stored: SchedulePrincipalRes[];
   counts?: BookingCountRes[] | Error;
   ktmb: Answers;
   cap?: number;
+  budgetMs?: number;
 }) => {
   const zincDate = new ZincDate();
   const stored = new Map(o.stored.map(r => [r.date as string, r]));
@@ -152,6 +198,7 @@ const setup = (o: {
         asked.push(`${date} ${from}`);
         const a = o.ktmb[date]?.[from] ?? [];
         if (a instanceof Error) throw a;
+        if (a === 'never') return new Promise<never>(() => {});
         return a.map(t => ({ departure_time: t.slice(0, 5) }));
       },
     }),
@@ -167,11 +214,11 @@ const setup = (o: {
     logger,
     populator,
     boost,
-    new Rechecker(zinc, utility, zincDate, logger, populator, o.cap),
+    new Rechecker(zinc, utility, zincDate, logger, populator, o.cap ?? 30, o.budgetMs),
   );
   const refusals = () => logs.filter(l => (l.level as number) === 40).map(l => l.msg as string);
   const summary = () => logs.find(l => l.msg === 'Rechecked open dates');
-  return { run: () => updater.Update(), writes, asked, stored, refusals, summary, logs };
+  return { ktmb: o.ktmb, run: () => updater.Update(), writes, asked, stored, refusals, summary, logs };
 };
 
 const row = (date: string, j: string[] = [], w: string[] = []): SchedulePrincipalRes => ({
@@ -256,20 +303,75 @@ describe('a run over open dates', () => {
     expect(s.stored.get('20-01-2027')?.jToWExcluded).toEqual([]);
   });
 
-  test('a KTMB error keeps what was read before it', async () => {
+  test('both directions of one date are stored together', async () => {
     const s = setup({
-      stored: [row('20-01-2027'), row('21-01-2027'), row('22-01-2027'), row('10-02-2027')],
-      counts: ['20', '21', '22'].map(d => count(`${d}-01-2027`)),
+      stored: [row('20-01-2027'), row('10-02-2027')],
+      counts: [count('20-01-2027'), count('20-01-2027', 'WToJ')],
+      ktmb: { '20-01-2027': { JToW: without('05:00:00'), WToJ: without('21:30:00') }, '10-02-2027': full },
+    });
+    await s.run();
+    expect(s.stored.get('20-01-2027')).toEqual(row('20-01-2027', ['05:00:00'], ['21:30:00']));
+  });
+
+  const down = new Error('KTMB is down');
+  const five = ['20', '21', '22', '23', '24'].map(d => `${d}-01-2027`);
+  const errors = (failing: string[]) =>
+    setup({
+      stored: [...five.map(d => row(d)), row('10-02-2027')],
+      counts: five.map(d => count(d)),
       ktmb: {
-        '20-01-2027': { JToW: without('05:00:00') },
-        '21-01-2027': { JToW: new Error('KTMB is down') },
-        '22-01-2027': { JToW: without('05:00:00') },
+        ...Object.fromEntries(five.map(d => [d, { JToW: failing.includes(d) ? down : without('05:00:00') }])),
         '10-02-2027': full,
       },
     });
+
+  test('a date that always fails does not keep the others from being read', async () => {
+    const s = errors([five[0]]);
+    await s.run();
+    for (const d of five.slice(1)) expect(s.stored.get(d)?.jToWExcluded).toEqual(['05:00:00']);
+    expect(s.stored.get(five[0])?.jToWExcluded).toEqual([]);
+  });
+
+  test('three failed dates in a row end the recheck', async () => {
+    const s = errors(five);
+    await s.run();
+    expect(s.asked.filter(a => a.includes('-01-2027')).length).toBe(3);
+  });
+
+  test('a request that never answers ends at the time limit; what was read before is stored', async () => {
+    const s = setup({
+      stored: [...five.map(d => row(d)), row('10-02-2027')],
+      counts: five.map(d => count(d)),
+      ktmb: { ...Object.fromEntries(five.map(d => [d, { JToW: without('05:00:00') }])), '10-02-2027': full },
+      budgetMs: 150,
+    });
+    // which date is third depends on the clock, so make the third request hang
+    let asked = 0;
+    const answers = s.ktmb;
+    for (const d of five) {
+      Object.defineProperty(answers, d, {
+        get: () => (++asked === 3 ? { JToW: 'never' } : { JToW: without('05:00:00') }),
+      });
+    }
+    const began = performance.now();
+    await s.run();
+    expect(performance.now() - began).toBeLessThan(2000);
+    expect(five.filter(d => s.stored.get(d)?.jToWExcluded?.length === 1).length).toBe(2);
+    expect(s.asked.filter(a => a.includes('-01-2027')).length).toBe(3);
+  });
+
+  test('a run that found a newly opened date does not recheck', async () => {
+    const s = setup({
+      stored: [row('20-01-2027'), row('10-02-2027')],
+      counts: [count('20-01-2027')],
+      ktmb: { '20-01-2027': { JToW: without('05:00:00') }, '10-02-2027': full, '11-02-2027': full },
+    });
+    await s.run();
+    expect(s.stored.has('11-02-2027')).toBe(true);
+    expect(s.asked.some(a => a.startsWith('20-01'))).toBe(false);
+    // the next run has nothing new, and does
     await s.run();
     expect(s.stored.get('20-01-2027')?.jToWExcluded).toEqual(['05:00:00']);
-    expect(s.asked).not.toContain('22-01-2027 JToW');
   });
 
   test('a change made while KTMB was being read is kept', async () => {
@@ -289,10 +391,10 @@ describe('a run over open dates', () => {
     const s = setup({
       stored: [row('20-01-2027'), row('10-02-2027')],
       counts: new Error('zinc is down'),
-      ktmb: { '10-02-2027': full, '11-02-2027': full },
+      ktmb: { '10-02-2027': full },
     });
     await s.run();
-    expect(s.writes.flat().map(w => w.date)).toEqual(['10-02-2027', '11-02-2027']);
+    expect(s.writes.flat().map(w => w.date)).toEqual(['10-02-2027']);
     expect(s.asked.some(a => a.startsWith('20-01'))).toBe(false);
   });
 
@@ -329,5 +431,43 @@ describe('the walk over the last open date', () => {
     expect(s.stored.get('10-02-2027')).toEqual(row('10-02-2027', ['05:00:00']));
     expect(s.stored.get('11-02-2027')).toEqual(row('11-02-2027', without('21:30:00')));
     expect(s.refusals().length).toBe(2);
+  });
+});
+
+describe('the setting', () => {
+  const NAME = 'ATOMI_APP__POPULATOR__RECHECK';
+  const load = async (value?: string, extra: string[] = []) => {
+    if (value == null) delete process.env[NAME];
+    else process.env[NAME] = value;
+    try {
+      const paths = ['config/app/config.yaml', 'config/app/raichu.config.yaml', ...extra];
+      return (await new ConfigLoader('ATOMI_', '__', paths, RootConfig).load()).app.populator.recheck;
+    } finally {
+      delete process.env[NAME];
+    }
+  };
+
+  test('is off in the shipped files, and the environment turns it on', async () => {
+    expect(await load()).toBe(0);
+    expect(await load('5')).toBe(5);
+  });
+
+  test('0 in the environment turns it off when a file has it on', async () => {
+    const on = `${process.env.TMPDIR ?? '/tmp'}/recheck-on-${process.pid}.yaml`;
+    await Bun.write(on, 'app:\n  populator:\n    recheck: 30\n');
+    try {
+      expect(await load(undefined, [on])).toBe(30);
+      expect(await load('0', [on])).toBe(0);
+    } finally {
+      await rm(on);
+    }
+  });
+
+  test('is off when it is not set at all', async () => {
+    const asked: string[] = [];
+    const zinc = { vBookingCountsDetail: () => asked.push('counts') } as unknown as Api;
+    const nothing = {} as never;
+    await new Rechecker(zinc, nothing, nothing, nothing, nothing).Recheck(T, T, new Set(['20-01-2027']), new Set());
+    expect(asked).toEqual([]);
   });
 });
