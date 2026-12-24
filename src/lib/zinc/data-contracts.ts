@@ -277,6 +277,16 @@ export interface ScheduleBulkUpdateReq {
   schedules?: SchedulePrincipalReq[] | null;
 }
 
+export interface TrainReadingReq {
+  date?: string | null;
+  direction?: string | null;
+  times?: string[] | null;
+}
+
+export interface TrainReadingsReq {
+  readings?: TrainReadingReq[] | null;
+}
+
 export interface SchedulePrincipalReq {
   date?: string | null;
   record: ScheduleRecordReq;
