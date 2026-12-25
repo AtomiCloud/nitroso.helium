@@ -44,7 +44,8 @@ const dueFrom = (from: number, date: string): number => {
   }
   throw new Error(`${date} is never due`);
 };
-const NOW = dueFrom(MORNING, '20-01-2027');
+// 25 Feb is FAR_SLOTS days after 20 Jan: a run in which it is due is one for 20 Jan too, near or far
+const NOW = dueFrom(MORNING, '25-02-2027');
 const without = (...gone: string[]) => T.filter(t => !gone.includes(t));
 
 describe('nextExclusions', () => {
@@ -150,17 +151,17 @@ describe('recheckTargets', () => {
     ]);
   });
 
-  test('every 3 hours in the next 14 days, every 6 hours later', () => {
-    // 5 Jan is tomorrow; 18 Jan is 14 days away
+  test('every 3 hours in the next 28 days, every 6 hours later', () => {
+    // 5 Jan is tomorrow; 1 Feb is 28 days away
     const all = days(60, '2027-01-05');
     const { read } = aDay(
       all.map(d => count(d)),
       new Set(all),
       undefined,
-      Date.parse('2027-01-04T16:00:00Z') - DAY, // a whole Singapore day, so "14 days" does not move
+      Date.parse('2027-01-04T16:00:00Z') - DAY, // a whole Singapore day, so "28 days" does not move
     );
     for (const d of all) {
-      const near = Date.parse(iso(d)) <= Date.parse('2027-01-18');
+      const near = Date.parse(iso(d)) <= Date.parse('2027-02-01');
       const runs = read.get(d) ?? [];
       expect([d, runs.length]).toEqual([d, near ? 8 : 4]);
       for (let i = 1; i < runs.length; i++) expect(runs[i] - runs[i - 1]).toBe(near ? NEAR_SLOTS : FAR_SLOTS);
