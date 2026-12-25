@@ -651,7 +651,12 @@ describe('the setting', () => {
     const asked: string[] = [];
     const zinc = { vBookingCountsDetail: () => asked.push('counts') } as unknown as Api;
     const nothing = {} as never;
-    await new Rechecker(zinc, nothing, nothing, nothing, nothing, nothing).Recheck(T, T, new Set(['20-01-2027']), new Set());
+    await new Rechecker(zinc, nothing, nothing, nothing, nothing, nothing).Recheck(
+      T,
+      T,
+      new Set(['20-01-2027']),
+      new Set(),
+    );
     expect(asked).toEqual([]);
   });
 });

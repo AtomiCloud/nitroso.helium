@@ -117,7 +117,15 @@ class Rechecker {
     if (rows == null) return;
     const stored = new Map(rows.map(r => [r.date, r]));
 
-    const summary = { dates: targets.length, readings: readings.length, fromPollers: heard.length, added: 0, removed: 0, empty: 0, tooMany: 0 };
+    const summary = {
+      dates: targets.length,
+      readings: readings.length,
+      fromPollers: heard.length,
+      added: 0,
+      removed: 0,
+      empty: 0,
+      tooMany: 0,
+    };
     const updates = new Map<string, SchedulePrincipalReq>();
     for (const { date: day, direction, times } of readings) {
       const date = this.zincDate.to(day);

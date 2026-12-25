@@ -68,15 +68,7 @@ const releaseBoost = new ReleaseBoost(
   cfg.app.populator.releases ?? [],
 );
 const pollerLists = new PollerLists(live, zincDate, logger, (cfg.app.populator.pollerlists ?? 0) * 1000);
-const rechecker = new Rechecker(
-  zinc,
-  utility,
-  zincDate,
-  logger,
-  populator,
-  pollerLists,
-  cfg.app.populator.recheck,
-);
+const rechecker = new Rechecker(zinc, utility, zincDate, logger, populator, pollerLists, cfg.app.populator.recheck);
 const updater = new Updater(zinc, utility, zincDate, checker, logger, populator, releaseBoost, rechecker);
 
 const refunder = new Refunder(logger, zinc, utility);
