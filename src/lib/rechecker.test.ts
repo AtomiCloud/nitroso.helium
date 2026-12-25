@@ -643,8 +643,8 @@ describe('the setting', () => {
     };
     expect(await loaded()).toBe(0);
     expect(await loaded('20')).toBe(20);
-    expect(loaded('21')).rejects.toThrow('pollerlists');
-    expect(loaded('false')).rejects.toThrow('pollerlists');
+    await expect(loaded('21')).rejects.toThrow('pollerlists');
+    await expect(loaded('false')).rejects.toThrow('pollerlists');
   });
 
   test('is off when it is not set at all', async () => {
