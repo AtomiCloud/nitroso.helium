@@ -14,6 +14,12 @@ app:
     requestSignature: '4dcc60f2-91ba-478b-a849-834202a1a542'
   populator:
     delay: 0.5
+    # open dates with waiting bookings to read again, at most this many per run (0 = off; start with 5)
+    # each one every 3 h (next 28 days) or 6 h (later)
+    # one lower-case word, so ATOMI_APP__POPULATOR__RECHECK can set it
+    recheck: 0
+    # seconds to listen for the lists our own pollers publish before asking KTMB (0 = off; 20 at most)
+    pollerlists: 0
   watcher:
     delay: 1
   poller:

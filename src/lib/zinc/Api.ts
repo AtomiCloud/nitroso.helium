@@ -45,6 +45,7 @@ import type {
   UpdateDiscountReq,
   UpdatePassengerReq,
   UpdateUserReq,
+  TrainReadingsReq,
   UserExistRes,
   UserPrincipalRes,
   UserRes,
@@ -907,6 +908,23 @@ export class Api<SecurityDataType = unknown> extends HttpClient<SecurityDataType
   vScheduleBulkUpdate = (version: string, data: ScheduleBulkUpdateReq, params: RequestParams = {}) =>
     this.request<void, any>({
       path: `/api/v${version}/Schedule/bulk`,
+      method: 'PUT',
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      ...params,
+    });
+  /**
+   * No description
+   *
+   * @tags Schedule
+   * @name VScheduleReadingsUpdate
+   * @request PUT:/api/v{version}/Schedule/readings
+   * @secure
+   */
+  vScheduleReadingsUpdate = (version: string, data: TrainReadingsReq, params: RequestParams = {}) =>
+    this.request<void, any>({
+      path: `/api/v${version}/Schedule/readings`,
       method: 'PUT',
       body: data,
       secure: true,
