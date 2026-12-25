@@ -2,6 +2,7 @@ import type { Logger } from 'pino';
 import type Redis from 'ioredis';
 import type { From, IScheduleSearcher } from '../domain/interface.ts';
 import type { ZincDate } from '../util/zinc_date.ts';
+import { scheduleChannel } from './poller_lists.ts';
 
 /**
  * Runs a single stream: repeatedly polls one searcher against a fixed
@@ -29,7 +30,7 @@ class Poller {
     dryRun = false,
   ): Promise<{ polls: number; fails: number }> {
     const od = this.zincDate.to(d);
-    const key = `ktmb:schedule:${from}:${od}`;
+    const key = scheduleChannel(from, od);
 
     let failureCount = 0;
     let polls = 0;

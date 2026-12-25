@@ -1,4 +1,4 @@
-import { IsISO8601, IsInt, IsNumber, IsOptional, IsPositive, Matches, Min, ValidateNested } from 'class-validator';
+import { IsISO8601, IsInt, IsNumber, IsOptional, IsPositive, Matches, Max, Min, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 
 // A KTMB release KTMB has announced ahead (e.g. "March 2027 opens 1 Dec 12pm").
@@ -36,6 +36,15 @@ export class PopulatorConfig {
   @Min(0)
   @IsOptional()
   recheck?: number;
+
+  // before asking KTMB: seconds to listen for the lists the pollers publish
+  // (default 0 = off, 20 at most). Dates they are silent about are read from
+  // KTMB. A number, not a switch: "false" from the environment would be true.
+  @IsInt()
+  @Min(0)
+  @Max(20)
+  @IsOptional()
+  pollerlists?: number;
 
   @ValidateNested({ each: true })
   @Type(() => ScheduledRelease)
