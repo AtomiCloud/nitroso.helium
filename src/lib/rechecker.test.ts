@@ -11,6 +11,7 @@ import { ZincDate } from '../util/zinc_date.ts';
 import { Utility } from '../utility.ts';
 import { Checker } from './checker.ts';
 import { nextExclusions } from './exclusions.ts';
+import type { RecheckTarget } from './interfaces.ts';
 import { Populator } from './populator.ts';
 import { FAR_SLOTS, NEAR_SLOTS, Rechecker, SLOT_MS, recheckTargets } from './rechecker.ts';
 import type { ReleaseBoost } from './release_boost.ts';
@@ -220,6 +221,8 @@ const setup = (o: {
   cap?: number;
   budgetMs?: number;
   reportFails?: boolean;
+  // what the pollers publish
+  heard?: Partial<Record<string, string[]>>;
 }) => {
   const zincDate = new ZincDate();
   const stored = new Map(o.stored.map(r => [r.date as string, r]));
@@ -261,6 +264,18 @@ const setup = (o: {
   } as unknown as SearcherBuilder;
   const utility = new Utility({ toDetail: (p: unknown) => p } as unknown as DetailFactory);
   const populator = new Populator({ delay: 0.001 }, logger, builder);
+  const listened: string[] = [];
+  const pollers = {
+    Read: async (targets: RecheckTarget[]) =>
+      targets.flatMap(({ date, directions }) =>
+        directions.flatMap(direction => {
+          const slot = `${zincDate.to(date)} ${direction}`;
+          listened.push(slot);
+          const times = o.heard?.[slot];
+          return times ? [{ date, direction, times }] : [];
+        }),
+      ),
+  };
   const boost = { Add: async () => {} } as unknown as ReleaseBoost;
   const updater = new Updater(
     zinc,
@@ -270,12 +285,13 @@ const setup = (o: {
     logger,
     populator,
     boost,
-    new Rechecker(zinc, utility, zincDate, logger, populator, o.cap ?? 30, o.budgetMs),
+    new Rechecker(zinc, utility, zincDate, logger, populator, pollers, o.cap ?? 30, o.budgetMs),
   );
   const refusals = () => logs.filter(l => (l.level as number) === 40).map(l => l.msg as string);
   const summary = () => logs.find(l => l.msg === 'Rechecked open dates');
   return {
     ktmb: o.ktmb,
+    listened,
     run: () => updater.Update(),
     reported,
 
@@ -323,6 +339,54 @@ describe('a run over open dates', () => {
     ]);
     expect(s.refusals()).toEqual([]);
     expect(s.summary()).toMatchObject({ dates: 1, added: 1, removed: 1, empty: 0, tooMany: 0, changed: 1 });
+  });
+
+  test('what the pollers publish is used as it is; only what they are silent about is read from KTMB', async () => {
+    const s = setup({
+      stored: [row('20-01-2027'), row('10-02-2027')],
+      counts: [count('20-01-2027'), count('20-01-2027', 'WToJ')],
+      ktmb: { '20-01-2027': { JToW: T, WToJ: without('21:30:00') }, '10-02-2027': full },
+      heard: { '20-01-2027 JToW': without('08:30:00') },
+    });
+    await s.run();
+    expect(s.listened).toEqual(['20-01-2027 JToW', '20-01-2027 WToJ']);
+    expect(s.asked.filter(a => a.startsWith('20-01'))).toEqual(['20-01-2027 WToJ']);
+    expect(s.reported).toEqual([
+      { date: '20-01-2027', direction: 'JToW', times: without('08:30:00') },
+      { date: '20-01-2027', direction: 'WToJ', times: without('21:30:00') },
+    ]);
+    expect(s.stored.get('20-01-2027')).toEqual(row('20-01-2027', ['08:30:00'], ['21:30:00']));
+    expect(s.summary()).toMatchObject({ readings: 2, fromPollers: 1 });
+  });
+
+  test('KTMB is not asked at all when the pollers have everything', async () => {
+    const s = setup({
+      stored: [row('20-01-2027'), row('10-02-2027')],
+      counts: [count('20-01-2027')],
+      ktmb: { '10-02-2027': full },
+      heard: { '20-01-2027 JToW': T },
+    });
+    await s.run();
+    expect(s.asked.filter(a => a.startsWith('20-01'))).toEqual([]);
+    expect(s.reported).toHaveLength(1);
+  });
+
+  test("today's trains leave the list one by one: today is neither listened to nor read", async () => {
+    const today = '05-01-2027';
+    const read: string[] = [];
+    for (let i = 0; i < NEAR_SLOTS; i++) {
+      setSystemTime(new Date(Date.parse('2027-01-05T06:00:00Z') + i * SLOT_MS)); // from 14:00 in Singapore
+      const s = setup({
+        stored: [row(today), row('10-02-2027')],
+        counts: [count(today)],
+        ktmb: { [today]: { JToW: ['21:30:00'] }, '10-02-2027': full },
+        heard: { [`${today} JToW`]: ['21:30:00'] },
+      });
+      await s.run();
+      read.push(...s.listened, ...s.asked.filter(a => a.startsWith(today)));
+      expect(s.stored.get(today)).toEqual(row(today));
+    }
+    expect(read).toEqual([]);
   });
 
   test('nothing is written when nothing changed', async () => {
@@ -566,11 +630,28 @@ describe('the setting', () => {
     }
   });
 
+  test('listening to the pollers is off in the shipped files, and never longer than 20 seconds', async () => {
+    const seconds = 'ATOMI_APP__POPULATOR__POLLERLISTS';
+    const paths = ['config/app/config.yaml', 'config/app/raichu.config.yaml'];
+    const loaded = async (value?: string) => {
+      if (value != null) process.env[seconds] = value;
+      try {
+        return (await new ConfigLoader('ATOMI_', '__', paths, RootConfig).load()).app.populator.pollerlists;
+      } finally {
+        delete process.env[seconds];
+      }
+    };
+    expect(await loaded()).toBe(0);
+    expect(await loaded('20')).toBe(20);
+    expect(loaded('21')).rejects.toThrow('pollerlists');
+    expect(loaded('false')).rejects.toThrow('pollerlists');
+  });
+
   test('is off when it is not set at all', async () => {
     const asked: string[] = [];
     const zinc = { vBookingCountsDetail: () => asked.push('counts') } as unknown as Api;
     const nothing = {} as never;
-    await new Rechecker(zinc, nothing, nothing, nothing, nothing).Recheck(T, T, new Set(['20-01-2027']), new Set());
+    await new Rechecker(zinc, nothing, nothing, nothing, nothing, nothing).Recheck(T, T, new Set(['20-01-2027']), new Set());
     expect(asked).toEqual([]);
   });
 });

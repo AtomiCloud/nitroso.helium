@@ -4,6 +4,7 @@ import type { From, IScheduleSearcher, TrainSchedule } from '../domain/interface
 import type { ZincDate } from '../util/zinc_date.ts';
 import { type Swapper, Turns } from './turns.ts';
 import { type AccountRef, GIVE_UP_AFTER, type SessionWatchdog } from './session_pool.ts';
+import { scheduleChannel } from './poller_lists.ts';
 
 // departure_time -> available seats, what the reservers read
 const toTiming = (schedule: TrainSchedule[]): Record<string, number> => {
@@ -44,7 +45,7 @@ class Poller {
     account?: AccountRef,
   ): Promise<{ polls: number; fails: number }> {
     const od = this.zincDate.to(d);
-    const key = `ktmb:schedule:${from}:${od}`;
+    const key = scheduleChannel(from, od);
 
     const turns =
       this.marks && !dryRun ? new Turns(this.marks, `${key}:turn`, crypto.randomUUID(), delayMs) : undefined;

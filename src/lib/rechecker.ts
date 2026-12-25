@@ -4,6 +4,7 @@ import type { ZincDate } from '../util/zinc_date.ts';
 import type { Utility } from '../utility.ts';
 import { nextExclusions } from './exclusions.ts';
 import type { DirectionReading, RecheckTarget } from './interfaces.ts';
+import type { PollerLists } from './poller_lists.ts';
 import type { Populator } from './populator.ts';
 import type { Api } from './zinc/Api.ts';
 import type { BookingCountRes, SchedulePrincipalReq } from './zinc/data-contracts.ts';
@@ -69,6 +70,8 @@ class Rechecker {
     private readonly zincDate: ZincDate,
     private readonly logger: Logger,
     private readonly populator: Pick<Populator, 'RetrieveDirections'>,
+    // what the pollers read from KTMB anyway; asked first
+    private readonly pollers: Pick<PollerLists, 'Read'>,
     // dates per run; 0 turns the recheck off
     private readonly cap: number = RECHECK_DATES,
     private readonly budgetMs: number = RECHECK_BUDGET_MS,
@@ -88,10 +91,17 @@ class Rechecker {
     const targets = recheckTargets(counts, open, walked, this.now(), this.cap);
     if (targets.length === 0) return;
 
-    const readings = await this.populator.RetrieveDirections(
-      targets.map(t => ({ date: this.zincDate.from(t.date), directions: t.directions }) satisfies RecheckTarget),
-      this.budgetMs,
+    const wanted = targets.map(
+      t => ({ date: this.zincDate.from(t.date), directions: t.directions }) satisfies RecheckTarget,
     );
+    const heard = await this.pollers.Read(wanted);
+    const silent = wanted
+      .map(({ date, directions }) => ({
+        date,
+        directions: directions.filter(d => !heard.some(h => h.date === date && h.direction === d)),
+      }))
+      .filter(t => t.directions.length > 0);
+    const readings = [...heard, ...(await this.populator.RetrieveDirections(silent, this.budgetMs))];
     if (readings.length === 0) return;
     await this.report(readings);
 
@@ -107,7 +117,7 @@ class Rechecker {
     if (rows == null) return;
     const stored = new Map(rows.map(r => [r.date, r]));
 
-    const summary = { dates: targets.length, readings: readings.length, added: 0, removed: 0, empty: 0, tooMany: 0 };
+    const summary = { dates: targets.length, readings: readings.length, fromPollers: heard.length, added: 0, removed: 0, empty: 0, tooMany: 0 };
     const updates = new Map<string, SchedulePrincipalReq>();
     for (const { date: day, direction, times } of readings) {
       const date = this.zincDate.to(day);

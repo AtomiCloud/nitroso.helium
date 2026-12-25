@@ -25,6 +25,7 @@ import { Refunder } from './lib/refunder.ts';
 import { Reverter } from './lib/reverter.ts';
 import { ReleaseBoost } from './lib/release_boost.ts';
 import { Rechecker } from './lib/rechecker.ts';
+import { PollerLists } from './lib/poller_lists.ts';
 import { buildPoller } from './lib/poller_factory.ts';
 
 // start up that cannot use DI
@@ -66,7 +67,16 @@ const releaseBoost = new ReleaseBoost(
   cfg.app.populator.boostHours,
   cfg.app.populator.releases ?? [],
 );
-const rechecker = new Rechecker(zinc, utility, zincDate, logger, populator, cfg.app.populator.recheck);
+const pollerLists = new PollerLists(live, zincDate, logger, (cfg.app.populator.pollerlists ?? 0) * 1000);
+const rechecker = new Rechecker(
+  zinc,
+  utility,
+  zincDate,
+  logger,
+  populator,
+  pollerLists,
+  cfg.app.populator.recheck,
+);
 const updater = new Updater(zinc, utility, zincDate, checker, logger, populator, releaseBoost, rechecker);
 
 const refunder = new Refunder(logger, zinc, utility);
