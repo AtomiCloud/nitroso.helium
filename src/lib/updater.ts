@@ -50,6 +50,8 @@ class Updater {
 
   async Update(): Promise<void> {
     const r = this.getAll();
+    // open dates this run saw for the first time, whether zinc saved them or not
+    let found: string[] = [];
     let recheck: (() => Promise<void>) | undefined;
 
     const rr = r.andThen(async ([j2w, w2j, check, retrieved]): Promise<Result<string[], ProblemDetails>> => {
@@ -63,6 +65,7 @@ class Updater {
 
       // Nothing new on KTMB (the usual 10-minute run): nothing to store.
       if (retrieved.length === 0) return Ok([] as string[]);
+      found = newlyReleased(retrieved, check.open, d => this.zincDate.to(d));
 
       return this.utility
         .toResult(
@@ -83,7 +86,7 @@ class Updater {
             }),
           'Failed to update Zinc API on new schedules',
         )
-        .map(() => newlyReleased(retrieved, check.open, d => this.zincDate.to(d)));
+        .map(() => found);
     });
     let released: string[] = [];
     if (await rr.isErr()) {
@@ -100,8 +103,8 @@ class Updater {
       this.logger.error({ error: e }, 'Failed to write release boost');
     }
     // Last, so it can never hold up a new release; and not at all in a run that
-    // found one: KTMB is busy then, and the next look should come on time.
-    if (released.length > 0) return;
+    // found one, saved or not: KTMB is busy then, and the next look should come on time.
+    if (found.length > 0) return;
     try {
       await recheck?.();
     } catch (e) {
