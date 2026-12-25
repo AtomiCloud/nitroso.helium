@@ -17,7 +17,7 @@ const SINGAPORE_MS = 8 * 3_600_000;
 const DAY_MS = 24 * 3_600_000;
 // A date is read once in this many 10-minute slots: every 3 hours when it is at
 // most NEAR_DAYS away, every 6 hours later.
-const NEAR_DAYS = 14;
+const NEAR_DAYS = 28;
 const NEAR_SLOTS = 18;
 const FAR_SLOTS = 36;
 
