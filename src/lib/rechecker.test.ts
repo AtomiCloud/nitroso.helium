@@ -221,6 +221,7 @@ const setup = (o: {
   cap?: number;
   budgetMs?: number;
   reportFails?: boolean;
+  saveFails?: boolean;
   // what the pollers publish
   heard?: Partial<Record<string, string[]>>;
 }) => {
@@ -245,6 +246,7 @@ const setup = (o: {
       return ok(undefined);
     },
     vScheduleBulkUpdate: (_: string, req: { schedules: SchedulePrincipalReq[] }) => {
+      if (o.saveFails) return Promise.reject(new Error('zinc did not save it'));
       writes.push(req.schedules);
       for (const s of req.schedules) stored.set(s.date as string, { date: s.date, ...s.record });
       return ok(undefined);
@@ -538,6 +540,19 @@ describe('a run over open dates', () => {
     // the next run has nothing new, and does
     await s.run();
     expect(s.stored.get('20-01-2027')?.jToWExcluded).toEqual(['05:00:00']);
+  });
+
+  test('nor does one that found a new date and could not save it', async () => {
+    const s = setup({
+      stored: [row('20-01-2027'), row('10-02-2027')],
+      counts: [count('20-01-2027')],
+      ktmb: { '20-01-2027': { JToW: without('05:00:00') }, '10-02-2027': full, '11-02-2027': full },
+      saveFails: true,
+    });
+    await s.run();
+    expect(s.stored.has('11-02-2027')).toBe(false);
+    expect(s.asked.some(a => a.startsWith('11-02'))).toBe(true);
+    expect(s.asked.some(a => a.startsWith('20-01'))).toBe(false);
   });
 
   test('a change made while KTMB was being read is kept', async () => {
